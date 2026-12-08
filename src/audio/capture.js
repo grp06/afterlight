@@ -66,12 +66,23 @@ export async function captureTab(signal, buffered, onFrame, onEnd) {
     class Listener extends AudioWorkletProcessor {
       constructor(){
         super();
+        this.processed=0;
         this.analysis=analyze(sampleRate,f=>this.port.postMessage({...f,origin:this.origin}));
       }
       process(inputs,outputs) {
-        this.origin??=currentFrame/sampleRate;
-        // Output is always silent. On gaps advance the same audio clock.
-        this.analysis.push(inputs[0].length?inputs[0]:outputs[0]);
+        // Re-anchor each quantum. Chromium may skip callbacks while the
+        // graph starts. A latched origin would shift the whole show.
+        this.origin=(currentFrame-this.processed)/sampleRate;
+        const input=inputs[0], output=outputs[0];
+        const signal=input.length ? input : output;
+        this.analysis.push(signal);
+        this.processed+=signal[0].length;
+        // In precise mode the monitor receives the very samples analyzed
+        // here, on this same render quantum. Keep stereo and duplicate mono.
+        if(${buffered} && input.length) {
+          output[0].set(input[0]);
+          output[1].set(input[1] || input[0]);
+        }
         return true;
       }
     }
@@ -80,18 +91,17 @@ export async function captureTab(signal, buffered, onFrame, onEnd) {
   await Promise.all([ctx.resume(), ctx.audioWorklet.addModule(url)]);
   signal.throwIfAborted();
   source = ctx.createMediaStreamSource(new MediaStream([audio]));
-  listener = new AudioWorkletNode(ctx, 'afterlight-audio', { outputChannelCount: [1] });
+  listener = new AudioWorkletNode(ctx, 'afterlight-audio', { outputChannelCount: [buffered ? 2 : 1] });
   listener.onprocessorerror = () => onEnd('The audio processor stopped. Please share the tab again.');
   listener.port.onmessage = (e) => {
     if (!signal.aborted) onFrame(e.data);
   };
   source.connect(listener);
-  listener.connect(ctx.destination);
   if (buffered) {
     delay = ctx.createDelay(1);
     delay.delayTime.value = MONITOR_DELAY;
-    source.connect(delay);
+    listener.connect(delay);
     delay.connect(ctx.destination);
-  }
+  } else listener.connect(ctx.destination);
   return ctx;
 }
