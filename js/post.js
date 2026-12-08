@@ -1,7 +1,9 @@
 // Post-proceso HDR compartido: bloom multi-nivel + tonemapping ACES -> canvas.
 import { FS_VERT } from './util.js';
 
-const DOWN = FS_VERT + /* wgsl */`
+const DOWN =
+  FS_VERT +
+  /* wgsl */ `
 @group(0) @binding(0) var src: texture_2d<f32>;
 @group(0) @binding(1) var smp: sampler;
 @group(0) @binding(2) var<uniform> u: vec4f;
@@ -16,7 +18,9 @@ const DOWN = FS_VERT + /* wgsl */`
   return vec4f(c, 1.0);
 }`;
 
-const UP = FS_VERT + /* wgsl */`
+const UP =
+  FS_VERT +
+  /* wgsl */ `
 @group(0) @binding(0) var src: texture_2d<f32>;
 @group(0) @binding(1) var smp: sampler;
 @group(0) @binding(2) var<uniform> u: vec4f;
@@ -34,7 +38,9 @@ const UP = FS_VERT + /* wgsl */`
   return vec4f(c / 16.0, 1.0);
 }`;
 
-const COMP = FS_VERT + /* wgsl */`
+const COMP =
+  FS_VERT +
+  /* wgsl */ `
 @group(0) @binding(0) var hdr: texture_2d<f32>;
 @group(0) @binding(1) var bloom: texture_2d<f32>;
 @group(0) @binding(2) var smp: sampler;
@@ -65,11 +71,21 @@ fn aces(x: vec3f) -> vec3f {
 
 export class Post {
   constructor(device, format, W, H) {
-    this.device = device; this.W = W; this.H = H;
-    const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING;
+    this.device = device;
+    this.W = W;
+    this.H = H;
+    const usage =
+      GPUTextureUsage.RENDER_ATTACHMENT |
+      GPUTextureUsage.TEXTURE_BINDING |
+      GPUTextureUsage.STORAGE_BINDING;
     this.hdr = device.createTexture({ size: [W, H], format: 'rgba16float', usage, label: 'hdr' });
     this.hdrView = this.hdr.createView();
-    this.sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' });
+    this.sampler = device.createSampler({
+      magFilter: 'linear',
+      minFilter: 'linear',
+      addressModeU: 'clamp-to-edge',
+      addressModeV: 'clamp-to-edge',
+    });
     const mk = (code, fmt, blend) => {
       const module = device.createShaderModule({ code });
       return device.createRenderPipeline({
@@ -79,49 +95,116 @@ export class Post {
         primitive: { topology: 'triangle-list' },
       });
     };
-    const add = { color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' } };
+    const add = {
+      color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+      alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+    };
     this.pDown = mk(DOWN, 'rgba16float');
     this.pUp = mk(UP, 'rgba16float', add);
     this.pComp = mk(COMP, format);
     // cadena de mips de bloom
     this.levels = [];
-    let w = W, h = H;
+    let w = W,
+      h = H;
     for (let i = 0; i < 6; i++) {
-      w = Math.max(1, w >> 1); h = Math.max(1, h >> 1);
-      const tex = device.createTexture({ size: [w, h], format: 'rgba16float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
+      w = Math.max(1, w >> 1);
+      h = Math.max(1, h >> 1);
+      const tex = device.createTexture({
+        size: [w, h],
+        format: 'rgba16float',
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      });
       this.levels.push({ tex, view: tex.createView(), w, h });
     }
-    this.ubs = [];      // uniformes de cada nivel: se destruyen con el post (antes quedaban vivos en cada cambio de tamaño)
-    const ub = (data) => { const b = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }); device.queue.writeBuffer(b, 0, new Float32Array(data)); this.ubs.push(b); return b; };
-    this.downBG = []; this.upBG = [];
-    let srcView = this.hdrView, sw = W, sh = H;
+    this.ubs = []; // uniformes de cada nivel: se destruyen con el post (antes quedaban vivos en cada cambio de tamaño)
+    const ub = (data) => {
+      const b = device.createBuffer({
+        size: 16,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      device.queue.writeBuffer(b, 0, new Float32Array(data));
+      this.ubs.push(b);
+      return b;
+    };
+    this.downBG = [];
+    this.upBG = [];
+    let srcView = this.hdrView,
+      sw = W,
+      sh = H;
     for (let i = 0; i < this.levels.length; i++) {
-      this.downBG.push(device.createBindGroup({ layout: this.pDown.getBindGroupLayout(0), entries: [
-        { binding: 0, resource: srcView }, { binding: 1, resource: this.sampler }, { binding: 2, resource: { buffer: ub([1 / sw, 1 / sh, i === 0 ? 1 : 0, 0]) } }] }));
-      srcView = this.levels[i].view; sw = this.levels[i].w; sh = this.levels[i].h;
+      this.downBG.push(
+        device.createBindGroup({
+          layout: this.pDown.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: srcView },
+            { binding: 1, resource: this.sampler },
+            { binding: 2, resource: { buffer: ub([1 / sw, 1 / sh, i === 0 ? 1 : 0, 0]) } },
+          ],
+        }),
+      );
+      srcView = this.levels[i].view;
+      sw = this.levels[i].w;
+      sh = this.levels[i].h;
     }
     for (let i = this.levels.length - 1; i > 0; i--) {
       const L = this.levels[i];
-      this.upBG[i] = device.createBindGroup({ layout: this.pUp.getBindGroupLayout(0), entries: [
-        { binding: 0, resource: L.view }, { binding: 1, resource: this.sampler }, { binding: 2, resource: { buffer: ub([1 / L.w, 1 / L.h, 0, 0]) } }] });
+      this.upBG[i] = device.createBindGroup({
+        layout: this.pUp.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: L.view },
+          { binding: 1, resource: this.sampler },
+          { binding: 2, resource: { buffer: ub([1 / L.w, 1 / L.h, 0, 0]) } },
+        ],
+      });
     }
-    this.compU = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-    this.compBG = device.createBindGroup({ layout: this.pComp.getBindGroupLayout(0), entries: [
-      { binding: 0, resource: this.hdrView }, { binding: 1, resource: this.levels[0].view },
-      { binding: 2, resource: this.sampler }, { binding: 3, resource: { buffer: this.compU } }] });
+    this.compU = device.createBuffer({
+      size: 32,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.compBG = device.createBindGroup({
+      layout: this.pComp.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: this.hdrView },
+        { binding: 1, resource: this.levels[0].view },
+        { binding: 2, resource: this.sampler },
+        { binding: 3, resource: { buffer: this.compU } },
+      ],
+    });
   }
   pass(enc, view, pipe, bg, load) {
-    const p = (this.rpass || ((e, d) => e.beginRenderPass(d)))(enc, { colorAttachments: [{ view, loadOp: load ? 'load' : 'clear', clearValue: [0, 0, 0, 1], storeOp: 'store' }] });
-    p.setPipeline(pipe); p.setBindGroup(0, bg); p.draw(3); p.end();
+    const p = (this.rpass || ((e, d) => e.beginRenderPass(d)))(enc, {
+      colorAttachments: [
+        { view, loadOp: load ? 'load' : 'clear', clearValue: [0, 0, 0, 1], storeOp: 'store' },
+      ],
+    });
+    p.setPipeline(pipe);
+    p.setBindGroup(0, bg);
+    p.draw(3);
+    p.end();
   }
-  run(enc, outView, { exposure = 1, bloom = 0.6, vignette = 0.6, lift = [0.02, 0.018, 0.014], grain = 0.035 } = {}, time = 0) {
+  run(
+    enc,
+    outView,
+    { exposure = 1, bloom = 0.6, vignette = 0.6, lift = [0.02, 0.018, 0.014], grain = 0.035 } = {},
+    time = 0,
+  ) {
     const n = this.levels.length;
     if (bloom > 0) {
       for (let i = 0; i < n; i++) this.pass(enc, this.levels[i].view, this.pDown, this.downBG[i], false);
-      for (let i = n - 1; i > 0; i--) this.pass(enc, this.levels[i - 1].view, this.pUp, this.upBG[i], true);
+      for (let i = n - 1; i > 0; i--)
+        this.pass(enc, this.levels[i - 1].view, this.pUp, this.upBG[i], true);
     }
-    this.device.queue.writeBuffer(this.compU, 0, new Float32Array([exposure, bloom / n, vignette, time % 100, ...lift, grain]));
+    this.device.queue.writeBuffer(
+      this.compU,
+      0,
+      new Float32Array([exposure, bloom / n, vignette, time % 100, ...lift, grain]),
+    );
     this.pass(enc, outView, this.pComp, this.compBG, false);
   }
-  destroy() { this.hdr.destroy(); this.levels.forEach((l) => l.tex.destroy()); this.ubs.forEach((b) => b.destroy()); this.compU.destroy(); }
+  destroy() {
+    this.hdr.destroy();
+    this.levels.forEach((l) => l.tex.destroy());
+    this.ubs.forEach((b) => b.destroy());
+    this.compU.destroy();
+  }
 }

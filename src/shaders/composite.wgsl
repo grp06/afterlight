@@ -1,0 +1,76 @@
+@group(0) @binding(1) var scene:texture_2d<f32>;
+@group(0) @binding(2) var surface:texture_2d<f32>;
+@group(0) @binding(3) var smp:sampler;
+@group(0) @binding(4) var vault:texture_2d<f32>;
+fn env(d:vec3f,h:f32)->vec3f {
+  // Two broad light boxes, grazing strips and a moving warm sun.
+  let a=rot(d.xy,u.eye.w+u.clock.w*.18);
+  let stripe=abs(a.y+.16+.23*sin(d.z*4.+a.x*4.));
+  let roof=abs(a.y-.59+.22*d.z);
+  let sum=vec3f(.002,.003,.007)+vec3f(.005,.009,.014)*sat(a.y+.5);
+  let left=cold(h)*(.84*pow(sat(.5-.6*a.x),2.)+.08);
+  let right=warm(h)*(.76*pow(sat(.5+.7*a.x),1.6)+.04);
+  let edge=exp(-stripe*24.)+4.8*exp(-stripe*95.);
+  let white=vec3f(.78,.87,1.)*(exp(-roof*21.)*.33+exp(-roof*92.)*2.64);
+  let key=sat(dot(d,normalize(vec3f(-.42,.66,.53))));
+  return sum+(left+right)*edge+white+vec3f(1.,.86,.58)*(pow(key,18.)*.51+pow(key,160.)*7.);
+}
+fn sampleScene(uv:vec2f)->vec3f {
+  return textureSampleLevel(scene,smp,clamp(uv,vec2f(.002),vec2f(.998)),0.).rgb;
+}
+@fragment fn fs(in:VO)->@location(0) vec4f {
+  let q=screen(in.uv);
+  let z=u.core.z;
+  let center=u.core.xy*.5*u.eye.y/max(z,2.);
+  let v=q-center;
+  let radius=length(v);
+  let dir=v/max(.00001,radius);
+  let h=u.state.x;
+  let hit=u.rhythm.x;
+  let k=u.rhythm.y;
+  let tide=u.rotation.w;
+  let dim=u.load.w*smoothstep(1.5,7.8,z)*(1.-smoothstep(19.5,26.,z));
+  let rad=u.eye.y*(1.28+.73*u.section.x+.18*k+.19*u.section.y+.08*sin(u.clock.w*1.84))/max(z,4.);
+  let r=radius/max(.001,rad);
+  let edge=exp(-abs(r-1.)*18.);
+  let lens=dim*.8;
+  let warp=lens*rad*.59/max(.5,r);
+  let angle=atan2(dir.y,dir.x);
+  let wave=exp(-sq((radius-.042-u.state.y*.75)*43.))*u.controls.w;
+  let offset=-dir*(warp+.004*wave);
+  let tc=toUV(q+offset);
+  var light=sampleScene(tc);
+  let rock=textureSampleLevel(vault,smp,tc,0.);
+  light=light*(1.-rock.w*u.act.x*.92)+rock.rgb*u.act.x*1.18;
+  let rim=vec3f(1.,.69,.34);
+  let hue=corona(h,.5+.5*cos(angle+u.eye.w+.2));
+  let inner=1.-smoothstep(.9,.985,r);
+  let eclipse=(.974+.025*u.section.x)*dim;
+  light*=1.-inner*eclipse;
+  let arc=.25+.75*pow(.5+.5*sin(angle*2.+u.clock.w*.24+.31),2.);
+  let flux=.18*exp(-abs(r-1.)*4.)+edge*.74+exp(-abs(r-1.)*113.)*4.8;
+  light+=mix(hue,rim,.52)*flux*arc*dim*(.66+1.94*hit+.34*u.section.x);
+  light+=hue*(.24*wave+.038*k)*exp(-radius*3.);
+  let sampleN=textureSampleLevel(surface,smp,in.uv,0.);
+  let len=length(sampleN.xyz);
+  if(len>.01 && tide>.001){
+    let n=sampleN.xyz/len;
+    let view=normalize(vec3f(-q*2.,u.eye.y));
+    let d=reflect(-view,n);
+    let facing=sat(dot(n,view));
+    let fres=pow(1.-facing,3.);
+    let current=textureSampleLevel(scene,smp,in.uv+.14*d.xy,0.).rgb;
+    let through=sampleScene(in.uv-.052*n.xy);
+    let reflection=env(d,h)*(.72+.28*hit)+current*.25;
+    let line=pow(sat(dot(n,normalize(vec3f(.14,.63,.4)))),64.);
+    let sparkle=pow(sat(dot(d,normalize(vec3f(.6,.2,.75)))),36.);
+    let film=hue*(.005+.38*fres+.03*u.rhythm.z);
+    var liquid=mix(through*vec3f(.24,.35,.43),reflection,.80+.18*fres)+film;
+    liquid+=hue*(.42+hit*.65)*pow(1.-facing,6.)+(line*1.2+sparkle*2.)*vec3f(1.,.79,.46);
+    let cover=mix(1.,smoothstep(.55,1.58,r),dim)*smoothstep(.23,.82,len)*tide;
+    light=mix(light,liquid,cover*.986);
+    light+=sampleScene(in.uv)*.038*tide;
+  }
+  let born=mix(.014,1.,smoothstep(0.,.9,u.state.z));
+  return vec4f(light*born,1.);
+}
