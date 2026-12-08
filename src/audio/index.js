@@ -1,3 +1,4 @@
+import { prepareWorld } from '../world.js';
 import { prepareFlight } from '../flight.js';
 import { analyzeBuffer } from './file.js';
 import { captureTab, MONITOR_DELAY } from './capture.js';
@@ -36,7 +37,9 @@ export class AudioEngine {
     if (this.mode === 'tab') {
       const f = this.score.latest;
       if (!f) return 0;
-      return this.buffered ? Math.max(0, outputTime(this.ctx, now) - f.origin - MONITOR_DELAY) : f.t;
+      return this.buffered
+        ? Math.max(0, outputTime(this.ctx, now) - f.origin - MONITOR_DELAY)
+        : f.t;
     }
     if (!this.node) return this.cursor;
     return clamp(this.cursor + outputTime(this.ctx, now) - this.start, this.cursor, this.duration);
@@ -52,6 +55,7 @@ export class AudioEngine {
     this.buffered = false;
     this.ctx = this.buffer = this.score = this.held = null;
     this.cursor = 0;
+    this.presented = -Infinity;
   }
 
   async tab({ buffered = true } = {}) {
@@ -95,6 +99,7 @@ export class AudioEngine {
       signal.throwIfAborted();
       const score = await analyzeBuffer(buffer, signal);
       await prepareFlight(score, signal);
+      prepareWorld(score);
       signal.throwIfAborted();
       Object.assign(this, { ctx, buffer, score, mode: 'file' });
       this.startAt(0);
@@ -185,14 +190,20 @@ export class AudioEngine {
     if (this.mode === 'file') return fileScore(this.score, this.elapsed(now) + lead + offset);
     const f = this.score.latest;
     if (!f) return null;
+    // A late getOutputTimestamp update or a smaller presentation lead can
+    // move the estimate across a previous 30 Hz tick. A live capture cannot
+    // seek. Hold that instant until the monitor catches up, preserving the
+    // flight and the identity of every gate already crossed.
     if (this.buffered) {
       const t = outputTime(this.ctx, now) - f.origin - MONITOR_DELAY;
-      return this.score.sample(Math.min(f.t, t + lead + offset));
+      this.presented = Math.max(this.presented, Math.min(f.t, t + lead + offset));
+      return this.score.sample(this.presented);
     }
     // A shared tab is audible before its samples reach us. The last full
     // analyzer frame additionally trails the input by part of a 10ms bin.
     // Only predictable beats can be advanced in this mode.
     const age = clamp(this.ctx.currentTime - f.origin - f.t, 0, 0.04);
-    return this.score.sample(f.t + Math.min(0, offset), f.t + age + 0.029 + lead + offset);
+    this.presented = Math.max(this.presented, f.t + Math.min(0, offset));
+    return this.score.sample(this.presented, f.t + age + 0.029 + lead + offset);
   }
 }

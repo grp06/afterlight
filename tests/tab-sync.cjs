@@ -8,6 +8,9 @@ const fs = require('node:fs');
 const { chromium } = require(process.env.PW || 'playwright-core');
 const url = process.env.AUDIO_TEST_URL || 'http://127.0.0.1:43129/';
 const title = 'Afterlight timing fixture ' + process.pid;
+const music = process.argv.includes('--song')
+  ? fs.readFileSync('public/audio/perihelion.mp3', 'base64')
+  : null;
 const passages = [
   { start: 0, bpm: 120, count: 16 },
   { start: 11, bpm: 150, count: 20 },
@@ -21,7 +24,7 @@ const free = [29.881, 30.382, 31.079, 31.518, 32.415, 33.018, 33.414, 34.287];
 
 // Runs in a separate tab. Neither the kick schedule nor a time code is ever
 // given to the visualizer. Bass, soft hats and a stereo pluck sit under the kick.
-async function synthesize({ title, passages, first, free }) {
+async function synthesize({ title, passages, first, free, music }) {
   document.title = title;
   // Chromium must see a painted surface for the picker’s initial video frame,
   // even though the visualizer immediately releases video to keep only sound.
@@ -37,40 +40,48 @@ async function synthesize({ title, passages, first, free }) {
   }
   redraw();
   setInterval(redraw, 100);
-  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+  await new Promise((resolve) =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+  );
   const ctx = new AudioContext({ latencyHint: 'interactive' });
   await ctx.resume();
   const rate = ctx.sampleRate;
-  const buffer = ctx.createBuffer(2, Math.round(rate * 36), rate);
-  const left = buffer.getChannelData(0),
-    right = buffer.getChannelData(1);
-  const tau = 2 * Math.PI;
-  let seed = 8712;
-  for (const { start, bpm, count } of passages) {
-    const beat = 60 / bpm;
-    for (let k = 0; k < count; k++) {
-      const from = Math.round((start + first + k * beat) * rate);
-      const note = [220, 329.6276, 293.6648, 261.6256][k % 4];
-      for (let i = 0; i < beat * rate; i++) {
-        const t = i / rate;
-        const env = Math.min(1, t * 2200, (beat - t) * 100);
-        const noise = (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2147483648 - 1;
-        const kick = Math.sin(tau * (50 * t + 2.35 * (1 - Math.exp(-56 * t)))) * Math.exp(-13 * t);
-        const hat = noise * Math.exp(-95 * (t % (beat / 2)));
-        const bass = Math.sin(((tau * note) / 4) * t) * Math.exp(-5 * t) * Math.min(1, 7 * t);
-        const lead = Math.exp(-5 * t) * Math.min(1, 24 * t);
-        const x = 0.045 * env * (kick + 0.1 * hat + 0.45 * bass);
-        left[from + i] += x + 0.004 * env * lead * Math.sin(tau * note * t);
-        right[from + i] += x + 0.004 * env * lead * Math.sin(tau * note * 1.005 * t);
+  const buffer = music
+    ? await ctx.decodeAudioData(Uint8Array.fromBase64(music).buffer)
+    : ctx.createBuffer(2, Math.round(rate * 36), rate);
+  if (!music) {
+    const left = buffer.getChannelData(0),
+      right = buffer.getChannelData(1);
+    const tau = 2 * Math.PI;
+    let seed = 8712;
+    for (const { start, bpm, count } of passages) {
+      const beat = 60 / bpm;
+      for (let k = 0; k < count; k++) {
+        const from = Math.round((start + first + k * beat) * rate);
+        const note = [220, 329.6276, 293.6648, 261.6256][k % 4];
+        for (let i = 0; i < beat * rate; i++) {
+          const t = i / rate;
+          const env = Math.min(1, t * 2200, (beat - t) * 100);
+          const noise = (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2147483648 - 1;
+          const kick =
+            Math.sin(tau * (50 * t + 2.35 * (1 - Math.exp(-56 * t)))) * Math.exp(-13 * t);
+          const hat = noise * Math.exp(-95 * (t % (beat / 2)));
+          const bass = Math.sin(((tau * note) / 4) * t) * Math.exp(-5 * t) * Math.min(1, 7 * t);
+          const lead = Math.exp(-5 * t) * Math.min(1, 24 * t);
+          const x = 0.045 * env * (kick + 0.1 * hat + 0.45 * bass);
+          left[from + i] += x + 0.004 * env * lead * Math.sin(tau * note * t);
+          right[from + i] += x + 0.004 * env * lead * Math.sin(tau * note * 1.005 * t);
+        }
       }
     }
-  }
-  for (const t of free) {
-    const start = Math.round(t * rate);
-    for (let i = 0; i < 0.23 * rate; i++) {
-      const x = i / rate;
-      const tone = 0.049 * Math.exp(-20 * x) * Math.sin(tau * (55 * x + 2.2 * (1 - Math.exp(-68 * x))));
-      left[start + i] = right[start + i] = tone;
+    for (const t of free) {
+      const start = Math.round(t * rate);
+      for (let i = 0; i < 0.23 * rate; i++) {
+        const x = i / rate;
+        const tone =
+          0.049 * Math.exp(-20 * x) * Math.sin(tau * (55 * x + 2.2 * (1 - Math.exp(-68 * x))));
+        left[start + i] = right[start + i] = tone;
+      }
     }
   }
   window.schedule = () => {
@@ -78,7 +89,7 @@ async function synthesize({ title, passages, first, free }) {
     source.buffer = buffer;
     source.connect(ctx.destination);
     const start = ctx.currentTime + 0.65;
-    source.start(start);
+    source.start(start, 0, music ? 66 : buffer.duration);
     // Use the source clock only to know when the test track has finished.
     window.finished = new Promise((resolve) => (source.onended = () => resolve(true)));
     return { rate, latencyMs: Math.round(ctx.outputLatency * 1000) };
@@ -141,7 +152,22 @@ function instrument() {
       frame.submitted = performance.timeOrigin + performance.now();
       // The app completes its stats update in the submitting animation callback.
       queueMicrotask(() => {
-        const { frames, gpu: active, hit, kick } = window.afterlight.stats;
+        const {
+          frames,
+          gpu: active,
+          hit,
+          kick,
+          place,
+          visits,
+          scar,
+          growth,
+          restored,
+          gate,
+          gateZ,
+          travel,
+          tile,
+        } = window.afterlight.stats;
+        Object.assign(frame, { place, visits, scar, growth, restored, gate, gateZ, travel, tile });
         Object.assign(frame, { frames, active, statHit: hit, statKick: kick });
       });
       // Requesting from inside the submit callback avoids an extra refresh
@@ -155,7 +181,7 @@ function instrument() {
   };
 }
 
-async function probeOutput() {
+async function probeOutput(captureSong) {
   const ctx = window.testDelay.context;
   await ctx.audioWorklet.addModule(
     'data:text/javascript,' +
@@ -163,6 +189,19 @@ async function probeOutput() {
     class Tap extends AudioWorkletProcessor {
       process([channels]) {
         const x=channels[0];
+        if (x && ${!!captureSong}) {
+          if (!this.block) {
+            this.block=new Float32Array(2048);
+            this.from=currentFrame;
+            this.i=0;
+          }
+          this.block.set(x,this.i);
+          this.i+=x.length;
+          if(this.i===this.block.length){
+            this.port.postMessage({from:this.from,block:this.block},[this.block.buffer]);
+            this.block=null;
+          }
+        }
         if (x) for(let i=0;i<x.length;i++) {
           const t=(currentFrame+i)/sampleRate;
           if (Math.abs(x[i])>.016 && (!this.last || t-this.last>.32)) {
@@ -177,7 +216,11 @@ async function probeOutput() {
   );
   const probe = new AudioWorkletNode(ctx, 'test-tap');
   window.testPulses = [];
-  probe.port.onmessage = (e) => window.testPulses.push(e.data);
+  window.testBlocks = [];
+  probe.port.onmessage = (e) => {
+    if (typeof e.data === 'number') window.testPulses.push(e.data);
+    else window.testBlocks.push(e.data);
+  };
   window.testDelay.disconnect(ctx.destination);
   window.testDelay.connect(probe);
   probe.connect(ctx.destination); // This processor emits only silence.
@@ -310,6 +353,94 @@ function measure({ samples, stamps, pulses }) {
   };
 }
 
+// The second fixture is a real mix. Locate both choruses in the delayed
+// monitor by waveform correlation, independently of the analyzer's clock.
+async function matchSong(base64) {
+  const rate = window.testDelay.context.sampleRate;
+  const decoder = new OfflineAudioContext(2, 1, rate);
+  const reference = (
+    await decoder.decodeAudioData(Uint8Array.fromBase64(base64).buffer)
+  ).getChannelData(0);
+  const observed = new Float32Array(testBlocks.at(-1).from + 2048);
+  for (const { from, block } of testBlocks) observed.set(block, from);
+  return [30, 60].map((second) => {
+    const center = Math.round((testPulses[0] + second) * rate);
+    const at = second * rate;
+    let best = -1,
+      start;
+    function sweep(mid, radius, step) {
+      for (let j = mid - radius; j <= mid + radius; j += step) {
+        let xx = 0,
+          xy = 0,
+          yy = 0;
+        for (let k = 0; k < 0.23 * rate; k += 19) {
+          const a = reference[at + k],
+            b = observed[j + k];
+          xx += a * a;
+          xy += a * b;
+          yy += b * b;
+        }
+        const cc = xy / Math.sqrt(xx * yy);
+        if (cc > best) {
+          best = cc;
+          start = j;
+        }
+      }
+    }
+    // A busy capture process can drop blocks between choruses. Search
+    // the longer window too if the nominal location has no clean match.
+    sweep(center, Math.round(rate * 0.24), 4);
+    sweep(start, 6, 1);
+    if (best < 0.9) {
+      sweep(center, Math.round(rate * 3), 8);
+      sweep(start, 10, 1);
+    }
+    return { second, t: start / rate, correlation: best };
+  });
+}
+function measureSong({ samples, stamps }, attacks) {
+  let j = 1;
+  const presented = samples.filter((s) => s.at >= stamps[0].at && s.at <= stamps.at(-1).at);
+  const crossings = [];
+  let prev;
+  for (const f of presented) {
+    while (j < stamps.length - 1 && stamps[j].at < f.at) j++;
+    const a = stamps[j - 1],
+      b = stamps[j];
+    f.t = a.t + ((b.t - a.t) * (f.at - a.at)) / (b.at - a.at);
+    if (prev && prev.gate !== f.gate && f.travel > prev.travel) {
+      crossings.push(prev.t + ((f.t - prev.t) * prev.gateZ) / (f.travel - prev.travel));
+    }
+    prev = f;
+  }
+  const nearest = (a, t) => a.reduce((x, y) => (Math.abs(x - t) < Math.abs(y - t) ? x : y));
+  return {
+    method:
+      'Each release located independently by cross-correlating 230 ms of the reference track with the delayed output. Crossing interpolated from adjacent camera positions at the next animation refresh. Excludes downstream speaker and display latency.',
+    measuredFrames: presented.length,
+    crossings,
+    drops: attacks.map(({ t, second, correlation }) => {
+      const peak = presented
+        .filter((f) => Math.abs(f.t - t) < 0.12)
+        .reduce((x, y) => (x.kick > y.kick ? x : y));
+      const { place, visits, scar, growth, restored, tile } = presented.find((f) => f.t > t + 2.5);
+      return {
+        second,
+        atOutput: t,
+        correlation,
+        crossingErrorMs: round((nearest(crossings, t) - t) * 1000),
+        kickErrorMs: round((peak.t - t) * 1000),
+        place,
+        visits,
+        scar,
+        growth,
+        restored,
+        tile,
+      };
+    }),
+  };
+}
+
 (async () => {
   const browser = await chromium.launch({
     channel: 'chromium',
@@ -336,7 +467,7 @@ function measure({ samples, stamps, pulses }) {
       }),
     );
     await source.goto(fixture);
-    await source.evaluate(synthesize, { title, passages, first, free });
+    await source.evaluate(synthesize, { title, passages, first, free, music });
     const page = await context.newPage();
     const errors = [];
     page.on('pageerror', (err) => {
@@ -385,7 +516,7 @@ function measure({ samples, stamps, pulses }) {
       delayMs: 220,
       tracks: [{ kind: 'audio', suppressed: true }],
     });
-    await page.evaluate(probeOutput);
+    await page.evaluate(probeOutput, !!music);
     await page.evaluate(() => {
       testGpu.observing = true;
     });
@@ -395,8 +526,12 @@ function measure({ samples, stamps, pulses }) {
     const device = await source.evaluate(() => schedule());
     const clip = { x: 510, y: 275, width: 420, height: 350 };
     const before = await page.screenshot({ clip });
-    await source.waitForFunction(() => window.finished, null, { polling: 150, timeout: 45000 });
+    await source.waitForFunction(() => window.finished, null, {
+      polling: 150,
+      timeout: music ? 78000 : 45000,
+    });
     const after = await page.screenshot({ clip });
+    const attacks = music ? await page.evaluate(matchSong, music) : null;
     const data = await page.evaluate(async () => {
       testGpu.observing = false;
       clearInterval(testSampler);
@@ -431,11 +566,35 @@ function measure({ samples, stamps, pulses }) {
       errors: [...errors, ...data.errors],
       sourceCloseReleased: true,
       sceneChanged: !before.equals(after),
-      ...measure(data),
+      ...(music ? measureSong(data, attacks) : measure(data)),
     };
     console.log(JSON.stringify(report));
-    if (process.env.REPORT) fs.writeFileSync(process.env.REPORT, JSON.stringify(report, null, 2) + '\n');
+    if (process.env.REPORT)
+      fs.writeFileSync(process.env.REPORT, JSON.stringify(report, null, 2) + '\n');
     assert.deepEqual(report.errors, [], 'Page or GPU errors');
+    if (music) {
+      assert(report.gpuAfterDrain && report.sceneChanged);
+      const [a, b] = report.drops;
+      assert(
+        a.correlation > 0.8 && b.correlation > 0.8,
+        'Clock reference was not found in delayed output',
+      );
+      assert.equal(a.place, b.place, 'Returning line was assigned a different site');
+      assert.equal(b.visits, a.visits + 1);
+      assert(
+        b.restored > a.restored && a.tile === b.tile,
+        'Prior physics or ecology was not recalled',
+      );
+      assert(b.scar > a.scar && b.growth > a.growth);
+      for (const e of report.drops) {
+        assert(Math.abs(e.crossingErrorMs) < 35, 'Arrival missed the measured drop');
+        assert(Math.abs(e.kickErrorMs) < 35, 'Kick missed the measured drop');
+      }
+      console.log(
+        'PASS two-tab musical return, retained damage, fluid and growth, timed crossings',
+      );
+      return;
+    }
     assert(
       report.gpuAfterDrain && report.gpuActiveFrames === report.measuredFrames,
       'WebGPU stopped rendering',
@@ -455,7 +614,9 @@ function measure({ samples, stamps, pulses }) {
         name + ' timing exceeded 20 ms median or 35 ms p95',
       );
     }
-    console.log('PASS real tab capture, hardware WebGPU, attack timing, silence and source release');
+    console.log(
+      'PASS real tab capture, hardware WebGPU, attack timing, silence and source release',
+    );
   } finally {
     await browser.close();
   }

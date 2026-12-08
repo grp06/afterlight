@@ -20,6 +20,14 @@ export function createConductor() {
     'tone',
     'hue',
     'beatPosition',
+    'melody',
+    'interval',
+    'lead',
+    'vocal',
+    'harmony',
+    'sub',
+    'hat',
+    'fracture',
   ];
   const sections = ['silence', 'intro', 'groove', 'breakdown', 'build', 'drop'];
   let ref = 0,
@@ -29,6 +37,8 @@ export function createConductor() {
     wash = 0,
     floor = 0;
   let air = 0,
+    hat = 0,
+    fracture = 0,
     snare = 0,
     momentum = 0,
     breakdown = 0,
@@ -65,6 +75,17 @@ export function createConductor() {
     // high-only hat or the low drum alone should not light the snare.
     const snap = sat(1.95 * f.snapRise) * sat(1.7 * (f.snapPower / (0.0001 + f.treblePower) - 0.8));
     snare = Math.max(snare * 0.887, snap * sat((16 * f.treblePower) / ref));
+    // Separate short metallic attacks from the broader presence-band crack.
+    // Use a much shorter release here than in the continuous air/snare layers.
+    const hiss = sat((f.hissPower / (0.0001 + f.treblePower) - 0.25) * 2.35);
+    const crack =
+      sat(1.85 * f.snapRise) * sat(2.1 * (f.snapPower / (0.0001 + f.treblePower) - 0.46));
+    const burst = sat(f.hissRise * 1.65 + 0.32 * airRise) * hiss * sat((17 * f.hissPower) / ref);
+    hat = Math.max(0.64 * hat, burst * (1 - 0.75 * crack));
+    const broadband = sat((f.hissPower / ref - 0.018) * 11) * sat(airRise * 2 + 0.34);
+    fracture = Math.max(0.72 * fracture, crack * broadband * (1 - 0.36 * burst));
+    f.hat = hat;
+    f.fracture = fracture;
     sparkle += 0.035 * (sat((f.treblePower / ref) * 4 + airRise) - sparkle);
     wash += 0.003 * (sparkle - wash);
     if (f.confidence > 0.45) {

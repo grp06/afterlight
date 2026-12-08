@@ -69,9 +69,17 @@ function respond(out, e, at, aligned = 0) {
   if (aligned && dt >= 0 && dt < 0.065) out.onset *= 1 - 0.78 * aligned;
 }
 function interpolate(key, a, b, x) {
+  if (key === 'melody' || key === 'interval') return x < 0.5 ? a : b;
   if (key !== 'hue') return mix(a, b, x);
   const delta = b - a;
   return (1 + a + x * (delta - Math.round(delta))) % 1;
+}
+// Match the two-hop integration window for short attacks. The note selector
+// also needs two consistent observations. Direct monitoring clamps to the
+// latest available evidence and never extrapolates a new instrument.
+function advanceFor(key) {
+  if (key === 'melody' || key === 'interval' || key === 'lead') return 3;
+  return key === 'air' || key === 'snare' || key === 'hat' || key === 'fracture' ? 2 : 0;
 }
 export function fileScore(map, t) {
   t = clamp(t, 0, map.duration);
@@ -92,7 +100,7 @@ export function fileScore(map, t) {
   // The band attack comparison peaks two hops into a new transient.
   // Center it on the edge when that lookahead is available.
   for (const key of bands) {
-    const ahead = key === 'air' || key === 'snare' ? 2 : 0;
+    const ahead = advanceFor(key);
     const last = Math.max(0, map.frameCount - 1);
     out[key] = interpolate(
       key,
@@ -188,10 +196,10 @@ export class LiveScore {
     };
     if (at >= 0) for (let j = 0; j < 12; j++) out.chroma[j] = mix(a.chroma[j], b.chroma[j], x);
     for (const key of bands) {
-      const ahead = key === 'air' || key === 'snare' ? 2 : 0;
+      const ahead = advanceFor(key);
       const u = frames[Math.min(i + ahead, frames.length - 1)],
         v = frames[i + ahead + 1] || u;
-      out[key] = at < 0 ? 0 : interpolate(key, u[key], v[key], x);
+      out[key] = at < 0 ? (key === 'melody' ? -1 : 0) : interpolate(key, u[key], v[key], x);
     }
     if (predictAt != null) {
       const power = clamp(out.energy * 3 + out.level, 0, 1);

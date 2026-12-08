@@ -32,3 +32,23 @@ fn fluidVelocity(p: vec3f) -> vec3f {
                mix(splashRead(d), splashRead(d + 1u), f.z), f.y);
   return mix(lo, hi, f.x);
 }
+
+// Trilinear interpolation of the actual deposited mass, in units of rest
+// density. Light and solid accretion use the same cells as the pressure pass.
+fn splashMass(i:u32)->f32 {
+  return f32(splashGrid[i].w) / (3. * 1048576.);
+}
+fn fluidDensity(p:vec3f)->f32 {
+  if (dot(p,p) > 1.) { return 0.; }
+  let g = p * splashScale + (splashCenter - .5);
+  let a = splashAddress(vec3u(g));
+  let f = fract(g);
+  let b = a + splashSide;
+  let c = a + splashSide*splashSide;
+  let d = c + splashSide;
+  let lo = mix(mix(splashMass(a),splashMass(a+1u),f.z),
+               mix(splashMass(b),splashMass(b+1u),f.z),f.y);
+  let hi = mix(mix(splashMass(c),splashMass(c+1u),f.z),
+               mix(splashMass(d),splashMass(d+1u),f.z),f.y);
+  return mix(lo,hi,f.x);
+}

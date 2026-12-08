@@ -108,3 +108,36 @@ test('tab monitoring tracks audio frame gaps, preserves stereo and silences dire
     for (const reset of restore) reset();
   }
 });
+
+test('tab presentation never rewinds when the hardware timestamp crosses an earlier integration tick', async () => {
+  const { AudioEngine } = await import('../src/audio/index.js');
+  const player = new AudioEngine();
+  let estimate = 41.004;
+  const output = {
+    state: 'running',
+    currentTime: 45,
+    getOutputTimestamp: () => ({
+      contextTime: estimate + MONITOR_DELAY,
+      performanceTime: 12000,
+    }),
+  };
+  const begin = () =>
+    Object.assign(player, {
+      mode: 'tab',
+      buffered: true,
+      playing: true,
+      lead: 0,
+      ctx: output,
+      score: { latest: { t: 43, origin: 0 }, sample: (t) => t },
+    });
+  begin();
+  const now = player.sample(12000);
+  estimate -= 0.02145;
+  assert.equal(player.sample(12000), now);
+  estimate += 0.028;
+  assert(player.sample(12000) > now);
+  player.stop();
+  begin();
+  estimate = 1;
+  assert(Math.abs(player.sample(12000) - 1) < 1e-6);
+});

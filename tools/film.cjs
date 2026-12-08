@@ -103,15 +103,47 @@ async function capture({ fps, frames, width, height, audio }) {
   enc.configure(config);
   const sections = [],
     motifs = [],
+    places = [],
+    crossings = [],
+    pressure = [],
     hits = new Float32Array(frames);
+  let previous;
   const started = performance.now();
   for (let i = 0; i < frames; i++) {
     const t = i / fps;
     const score = fileScore(map, t);
     engine.frame(score, player, 1 / fps, false);
     hits[i] = stats.kick;
+    // Measure the crossing from the actual drawn positions on either side
+    // of the plane. This is independent of the planner's prediction.
+    if (previous && previous.gate !== stats.gate) {
+      const fraction = previous.z / Math.max(1e-9, stats.travel - previous.travel);
+      const time = (i - 1 + fraction) / fps;
+      crossings.push({
+        time,
+        target: stats.lastCrossing,
+        errorMs: (time - stats.lastCrossing) * 1000,
+      });
+    }
+    previous = { gate: stats.gate, z: stats.gateZ, travel: stats.travel };
+    if (stats.pressureAge >= 0 && stats.pressureAge < 1 / fps) pressure.push(t - stats.pressureAge);
+    if (stats.place && stats.place !== places.at(-1)?.id) {
+      places.push({
+        id: stats.place,
+        name: stats.landmark,
+        visit: stats.visits,
+        time: t,
+        tile: stats.tile,
+        restored: stats.restored,
+        startScar: stats.scar,
+        startGrowth: stats.growth,
+      });
+    }
+    if (places.length)
+      Object.assign(places.at(-1), { endScar: stats.scar, endGrowth: stats.growth });
     if (stats.motif !== motifs.at(-1)?.motif) motifs.push({ motif: stats.motif, frame: i, t });
-    if (score.section !== sections.at(-1)?.name) sections.push({ name: score.section, frame: i, t });
+    if (score.section !== sections.at(-1)?.name)
+      sections.push({ name: score.section, frame: i, t });
     // Snapshot the swapchain before yielding to Chromium's compositor.
     const frame = new VideoFrame(canvas, {
       timestamp: Math.round(1e6 * t),
@@ -160,6 +192,15 @@ async function capture({ fps, frames, width, height, audio }) {
       if (hits[k] > hits[peak]) peak = k;
     return Math.abs(peak / fps - time) * 1000;
   });
+  const drops = map.events
+    .filter((e) => e.drop > 0.45 && e.time < (frames - 1) / fps)
+    .map((e) => {
+      const c = crossings.reduce(
+        (x, y) => (!x || Math.abs(y.time - e.time) < Math.abs(x.time - e.time) ? y : x),
+        null,
+      );
+      return { event: e.time, crossed: c?.time, deltaMs: c ? (c.time - e.time) * 1000 : null };
+    });
   return {
     adapter: stats.adapter,
     width,
@@ -175,6 +216,10 @@ async function capture({ fps, frames, width, height, audio }) {
       nearestFrame: errors.filter((e) => e <= 500 / fps + 1e-6).length,
       maxErrorMs: +Math.max(0, ...errors).toFixed(3),
     },
+    pressureMatches: kicks.filter((e) => pressure.some((t) => Math.abs(t - e.time) < 1e-5)).length,
+    drops,
+    crossings,
+    places,
     sections,
     motifs,
     renderSeconds: (performance.now() - started) / 1000,
@@ -250,7 +295,21 @@ function audioAlignment() {
   const pcm = (file) => {
     const bytes = execFileSync(
       'ffmpeg',
-      ['-loglevel', 'error', '-i', file, '-map', '0:a', '-ac', '1', '-ar', '48000', '-f', 'f32le', '-'],
+      [
+        '-loglevel',
+        'error',
+        '-i',
+        file,
+        '-map',
+        '0:a',
+        '-ac',
+        '1',
+        '-ar',
+        '48000',
+        '-f',
+        'f32le',
+        '-',
+      ],
       { maxBuffer: 32e6 },
     );
     return new Float32Array(bytes.buffer, bytes.byteOffset, bytes.length / 4);
@@ -378,7 +437,8 @@ function finish(report) {
     audioAlignment: audioAlignment(),
   });
   fs.renameSync(temp, out);
-  if (process.env.REPORT) fs.writeFileSync(process.env.REPORT, JSON.stringify(report, null, 2) + '\n');
+  if (process.env.REPORT)
+    fs.writeFileSync(process.env.REPORT, JSON.stringify(report, null, 2) + '\n');
   console.log(JSON.stringify(report));
 }
 (async () => {

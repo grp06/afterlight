@@ -1,6 +1,6 @@
 # Afterlight
 
-Afterlight is a WebGPU music visualizer. Fly through a landscape formed by the sound from another Chrome tab, a local file, or the included 90-second track *Perihelion*. Audio processing, synthesis, physics and rendering run locally. The page has no external asset requests.
+Afterlight builds a persistent 3D landscape from the sound of another Chrome tab, a local file, or the included 90-second track *Perihelion*. Audio processing, synthesis, physics and rendering run locally. The page has no external asset requests.
 
 ## Play
 
@@ -19,23 +19,49 @@ Open [Afterlight on localhost](http://127.0.0.1:43129). The server watches the s
 
 Drag the scene to steer. Press **F** for fullscreen or **H** to hide or show the controls. Move the pointer to bring back controls that faded automatically. For a file, **Space** toggles playback and the arrow keys seek five seconds. The sliders button opens sync, response, glow and quality settings.
 
+For a first flight, select **Play demo** and let the track run continuously. Watch the next structure grow during the build before 30 seconds, then look for the same arches and their fractured crowns when the line comes back around 60 seconds. Turn on the performance meter in Settings to see the place number, visit count, growth and damage. The demo has no hand-authored visual cues.
+
 ## Timing
 
 **Precise** mode asks Chrome to suppress the source tab's direct sound. It plays that sound once through a 220 ms delay, allowing the detector to see short, irregular attacks before they reach the output. If Chrome cannot confirm suppression, the app asks you to use **Direct** mode to avoid a double signal. Direct mode leaves the source tab audible and predicts regular beats. Unexpected events in that mode arrive later.
 
 The renderer samples the audio output timestamp with one estimated refresh of lead. A positive visual offset advances the visual score. Bluetooth devices, screen mirroring and other output paths can add delay. The meter in Settings reports a rolling rate and GPU timing where available. Those measurements cannot establish physical sound-to-photon latency.
 
-## How a song makes space
+## How the world works
 
-1. A live AudioWorklet or local analysis worker extracts pitch classes, transients, low-frequency attacks, stereo balance, energy and rhythmic confidence. The conductor distinguishes sustained passages, breaks, rises and releases.
-2. A four-beat fingerprint compares eight ordered half-beat slices of harmony, attack strength and timbre. Returning phrases reuse a shape seed. In live mode the first two beats can suggest a match, and the full bar confirms it. Ambiguous music can produce missed or extra matches.
-3. Travel speed integrates the musical evidence. Half-beats create ribs at a world-space distance and the twelve note lanes deform the ribbons. The camera flies past the material left along the route. Long silences slow the flight to a halt. On files, small checkpoints restore the same landmarks after seeking. The fluid is stateful and restarts locally on a seek.
-4. A 40,000-particle Splash MLS-MPM solve transfers mass and momentum to a 3D grid, computes pressure and returns motion to particles. Twisting forces, bass, pressure impulses and the evolving pitch distribution shape the liquid. Nearby luminous filaments sample its velocity field. A separate screen-space depth pass reconstructs and shades the liquid surface.
-5. UMBRAL VX's Ensamble concept is rebuilt in 3D. A compute pass generates a field of 512 streamlines. A second pass compacts their visible segments into an indirect draw. Millions of procedural tracers ride those curves. A ray-marched chamber uses a Mandelbox fold for relief. Refraction, gravitational lens distortion, HDR bloom, vignette and tone mapping finish the image. The lens is an artistic approximation.
+The analyzer measures attacks, six register and timbre controls, pitch class, lead note, melodic interval and stereo energy every 10 ms. It works locally from a stereo mix. The lead and vocal signals are estimates. Instruments with sustained overtones can move the vocal veil.
+
+| Musical evidence | Visible consequence |
+| --- | --- |
+| Pitch and interval | The sixteen subdivisions of a phrase acquire different elevations and branching contours. |
+| Harmony | Standing waves change symmetry. The lobes feed living deposits. |
+| Bass | Incisions deepen in the riverbed. Pressure drives the sea and fountains. |
+| Kick | Up to five independent fronts move outward from their positions at the measured attacks. |
+| Snare | A rib cracks, the crown separates and the liquid tears along a narrow seam. |
+| Hat | High-frequency transients scatter light and drive spray on low-density surfaces. |
+| Sustained harmonic voice | A fine translucent membrane follows the history of the pitched line. |
+| Break or silence | Camera motion eases. During sustained silence the simulation settles and the route stops. |
+
+### Place memory
+
+A four-beat fingerprint compares eight ordered half-beat slices of harmony, attack strength and timbre. Files group up to four bars per place. A release can interrupt that sequence. The first pair of bar identities distinguishes phrases with similar openings. Each visit inherits the earlier terrain, living mass and per-rib fractures. Time-indexed snapshots support seeking without showing future damage.
+
+A live tab has no complete map. A short sample of the opening note can identify a familiar release with the 220 ms monitor active. A longer bar confirms or revises the match. When the evidence is ambiguous the renderer can take a bar to resolve it. The live archive retains up to 256 phrase keys and 64 release signatures.
+
+The large features persist over a song and are reconstructed from the recording on replay. The GPU keeps fine detail for 40 recent sites and full Splash particle state for eight off-camera sites at the default budget. Evicted sites grow fresh fine detail from their recorded contours. Seeking rebuilds the scored landscape and restarts local GPU dynamics. Stop, replay or a new source clears the session. No track or simulation state is saved to disk.
+
+### Rendering and physics
+
+- **UMBRAL VX** supplies the WebGPU foundations, HDR pipeline and the algorithms behind the new fields. Each active 256 × 256 map integrates 12,288 Physarum agents, a Gray-Scott reaction-diffusion stencil, Chladni standing waves and mineral grains deposited from simulated liquid. The fields change the surface geometry, light and branch growth. The other pages sleep until revisited.
+- **Splash** runs a 40,000-particle MLS-MPM solve in a local volume. Four force fields produce a suspended sea, recirculating curtains, a folded film and jets. Particles collide with the same faceted solids the camera sees. A screen-space depth pass reconstructs the liquid. Dormant snapshots include particle positions, affine velocity and surface state. No particle readback is needed during playback.
+- **Geometry** includes a depth-tested riverbed, split lancets, branching coral, curling ridges and mineral deposits. The ray marcher shares the collision functions with Splash and shades the solids with a Mandelbox orbit trap. A bank of 512 streamlines integrates damped displacement from local density and velocity. A visibility pass compacts the lit segments for indirect drawing. Millions of tracers ride these curves.
+- **Flight** uses the audio output clock. For files, a monotone cubic path maps integrated movement onto musical arrival times, with continuous velocity at joins. The live planner steers toward forecast downbeats and can hover near a threshold in a breakdown. If an unexpected release is too far away, the pressure wave still starts on the detected attack. The camera does not teleport.
 
 **Adaptive** adjusts the tracer budget up to eight million and can reduce pixel density on a slow GPU. **Light** uses 390,000 tracers and a lower resolution ceiling. **High** fixes the budget at four million. **10M tracers** sets the highest budget and can miss refreshes on a slower GPU. The performance readout shows the budget and the number of tracer vertices submitted after culling when timestamp queries are available. Some submitted vertices can still be clipped. Only the Splash particles receive a full pressure solve.
 
 ## Testing and rendering
+
+Install FFmpeg to run the demo track regression. The rest of the CPU tests run without it. Keep the dev server running in another terminal for both tab checks.
 
 ```sh
 npm test
@@ -43,12 +69,16 @@ npm install --no-save --package-lock=false playwright
 npx playwright install chromium
 AFTERLIGHT_AUDIO_BROWSER=1 npm test
 npm run test:fluid
+npm run test:growth
 npm run test:playback
 npm run test:tab
+npm run test:journey
 npm run film -- evidence/Afterlight.mp4
 ```
 
 Use a Mac with WebGPU or an equivalent hardware-accelerated Chromium installation for the GPU checks. To reuse an existing Playwright installation, set `PW` to its absolute playwright-core module directory. The tab test also requires the dev server and an available audio output clock. It uses a fresh profile, shares a generated test tab, and taps the delayed output through a silent worklet. It measures shader uniform uploads against the output clock at the next animation refresh and checks for false triggers, GPU errors and leaked capture tracks. Set `REPORT` to a JSON path for a saved report.
+
+The journey test plays the first 66 seconds of the included song in a second Chrome tab. It locates the two releases by cross-correlating the captured output waveform, then checks the camera plane, kick, site, scars, fluid restoration and growth. The test knows the reference times. The renderer never receives them.
 
 The offline film export uses the same renderer at fixed time intervals. It requires H.264 WebCodecs, FFmpeg and ffprobe. The defaults are 1920 × 1080, 60 fps and 90 seconds. Override `WIDTH`, `HEIGHT`, `FPS`, `DURATION` or `CRF` to make a shorter test. The exporter verifies the frame count, every video timestamp, audio duration and mux alignment. The original composition can be regenerated with Python, NumPy, SciPy and FFmpeg using `python3 tools/compose.py`.
 

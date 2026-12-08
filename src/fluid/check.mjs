@@ -30,18 +30,36 @@ try {
     // Leave the last workgroup incomplete to exercise all shader bounds.
     const fluid = await Splash.createFluid(gpu, 40009);
     const size = fluid.count * 16;
-    const sampled = gpu.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
-    const readout = gpu.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const sampled = gpu.createBuffer({
+      size,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+    });
+    const contacts = gpu.createBuffer({
+      size,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+    });
+    const place = gpu.createBuffer({
+      size: 16,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    const readout = gpu.createBuffer({
+      size,
+      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+    });
     const sampler = gpu.createShaderModule({
       code:
         fluid.sampler +
+        fluid.obstacles +
         `
       @group(0) @binding(0) var<storage, read> pts: array<vec4f>;
       @group(0) @binding(1) var<storage, read_write> flow: array<vec4f>;
+      @group(0) @binding(2) var<storage, read_write> contact: array<vec4f>;
+      @group(0) @binding(4) var<uniform> place: vec4f;
       @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {
         if (id.x >= arrayLength(&pts)) { return; }
         let p = pts[id.x].xyz;
         flow[id.x] = vec4f(fluidVelocity(p), length(fluidVelocityFast(p)));
+        contact[id.x] = vec4f(fluidDensity(p), barrier(p,place.x,place.y,place.z),0.,0.);
       }`,
     });
     const probe = await gpu.createComputePipelineAsync({
@@ -53,12 +71,14 @@ try {
       entries: [
         { binding: 0, resource: { buffer: fluid.positions } },
         { binding: 1, resource: { buffer: sampled } },
+        { binding: 2, resource: { buffer: contacts } },
         { binding: 3, resource: { buffer: fluid.velocityGrid } },
+        { binding: 4, resource: { buffer: place } },
       ],
     });
     async function read(buffer) {
       const encoder = gpu.createCommandEncoder();
-      if (buffer === sampled) {
+      if (buffer === sampled || buffer === contacts) {
         const pass = encoder.beginComputePass();
         pass.setPipeline(probe);
         pass.setBindGroup(0, group);
@@ -73,12 +93,27 @@ try {
       if (!values.every(Number.isFinite)) throw Error('Non-finite Splash sample');
       return values;
     }
-    async function play(loud) {
-      for (let i = 0; i < 180; i++) {
+    async function play(loud, kind = 0, frames = 180, voices = loud) {
+      const site = { kind, seed: 0.59, scar: 0.23, growth: 0.76 };
+      gpu.queue.writeBuffer(
+        place,
+        0,
+        Float32Array.of(site.seed, site.kind, site.scar, site.growth),
+      );
+      for (let i = 0; i < frames; i++) {
         const encoder = gpu.createCommandEncoder();
         const t = i / 30;
         fluid.step(encoder, {
+          place: site,
           time: t,
+          sub: voices * 0.48,
+          fracture: voices * Math.exp(-((i + 7) % 15) / 1.7),
+          hat: voices * Math.exp(-(i % 5) / 1.2),
+          lead: voices * 0.73,
+          vocal: voices * 0.41,
+          harmony: voices * 0.32,
+          melody: 52 + ((i >> 3) % 4) * 5,
+          interval: voices * 5,
           dt: 1 / 30,
           energy: loud * 0.78,
           air: loud * 0.44,
@@ -106,19 +141,120 @@ try {
       radius = 0,
       density = 0;
     for (let i = 0; i < loud.length; i += 4) {
-      effect += Math.hypot(quiet[i] - loud[i], quiet[i + 1] - loud[i + 1], quiet[i + 2] - loud[i + 2]);
+      effect += Math.hypot(
+        quiet[i] - loud[i],
+        quiet[i + 1] - loud[i + 1],
+        quiet[i + 2] - loud[i + 2],
+      );
       speed += Math.hypot(velocity[i], velocity[i + 1], velocity[i + 2]);
       fast += velocity[i + 3];
       radius = Math.max(radius, Math.hypot(loud[i], loud[i + 1], loud[i + 2]));
       density += loud[i + 3];
     }
+    // Exercise the same four fields, contacts and density lookup used by
+    // the renderer. A sparse particle or a half-empty workgroup cannot hide
+    // behind the global average. Test a live handoff with no reset as well.
+    const modes = [];
+    let transition = 0;
+    for (let kind = 0; kind < 4; kind++) {
+      if (kind === 1) {
+        const next = await play(1, kind, 1);
+        for (let i = 0; i < next.length; i += 4)
+          transition = Math.max(
+            transition,
+            Math.hypot(next[i] - loud[i], next[i + 1] - loud[i + 1], next[i + 2] - loud[i + 2]),
+          );
+      }
+      if (kind) fluid.reset();
+      const points = kind ? await play(1, kind) : loud;
+      const surface = await read(contacts);
+      let near = 0,
+        minimum = Infinity,
+        mean = 0,
+        maxRadius = 0;
+      let y = 0,
+        z = 0,
+        yy = 0,
+        zz = 0;
+      for (let i = 0; i < points.length; i += 4) {
+        near += surface[i + 1] < 0.075;
+        minimum = Math.min(minimum, surface[i + 1]);
+        mean += surface[i];
+        y += points[i + 1];
+        z += points[i + 2];
+        yy += points[i + 1] ** 2;
+        zz += points[i + 2] ** 2;
+        maxRadius = Math.max(maxRadius, Math.hypot(points[i], points[i + 1], points[i + 2]));
+      }
+      const n = fluid.count;
+      modes.push({
+        kind,
+        near,
+        minimum,
+        maxRadius,
+        mean: mean / n,
+        spreadY: Math.sqrt(yy / n - (y / n) ** 2),
+        spreadZ: Math.sqrt(zz / n - (z / n) ** 2),
+      });
+    }
+    fluid.reset();
+    const noVoices = await play(1, 0, 180, 0);
+    let voiceEffect = 0;
+    for (let i = 0; i < loud.length; i += 4) {
+      voiceEffect += Math.hypot(
+        loud[i] - noVoices[i],
+        loud[i + 1] - noVoices[i + 1],
+        loud[i + 2] - noVoices[i + 2],
+      );
+    }
+    // Fill all dormant slots, restore the oldest and compare the following
+    // step with uninterrupted motion. This catches a cache of just splats.
+    const visit = (id, dt = 1 / 60) => {
+      const encoder = gpu.createCommandEncoder();
+      fluid.step(encoder, {
+        place: { id, kind: id % 4, seed: 0.38, scar: 0.3 },
+        pitch: id % 12,
+        hit: 0.6,
+        time: id * 0.2,
+        dt,
+      });
+      gpu.queue.submit([encoder.finish()]);
+    };
+    const matches = async (expected) =>
+      (await read(fluid.positions)).every((x, i) => x === expected[i]);
+    fluid.reset();
+    visit(1);
+    const first = await read(fluid.positions);
+    visit(1);
+    const continued = await read(fluid.positions);
+    fluid.reset();
+    const k = fluid.cacheCapacity;
+    for (let i = 1; i <= k + 1; i++) visit(i);
+    visit(1, 0);
+    const restored = await matches(first);
+    visit(1);
+    const resumed = await matches(continued);
+    visit(k + 2);
+    const mostRecent = await read(fluid.positions);
+    visit(2, 0);
+    const evicted = await matches(mostRecent);
+    const cacheHits = fluid.cacheHits;
+    fluid.reset();
+    visit(1, 0);
+    const empty = (await matches(start)) && fluid.cacheHits === 0;
     const error = (await gpu.popErrorScope())?.message;
+    contacts.destroy();
+    place.destroy();
     fluid.destroy();
     sampled.destroy();
     readout.destroy();
     gpu.destroy();
     return {
       error,
+      modes,
+      cache: { capacity: k, cacheHits, restored, resumed, evicted, empty },
+      transition,
+      voiceEffect: voiceEffect / fluid.count,
       gpu: adapter.info.architecture,
       count: fluid.count,
       radius,
@@ -132,6 +268,26 @@ try {
   console.log(result);
   assert.equal(result.error, undefined);
   assert.equal(result.reset, true);
+  assert.deepEqual(result.cache, {
+    capacity: 8,
+    cacheHits: 1,
+    restored: true,
+    resumed: true,
+    evicted: true,
+    empty: true,
+  });
+  assert.ok(result.transition < 0.16, 'no instantaneous reseeding at a change of place');
+  assert.ok(result.voiceEffect > 0.03, 'changing the voice tracks must alter the fluid');
+  for (const mode of result.modes) {
+    assert.ok(mode.mean > 0.25 && mode.mean < 2, 'sampled grid density');
+    assert.ok(mode.minimum >= -0.001, 'water has entered a solid crystal');
+    assert.ok(mode.near > 10, 'fluid is missing the columns');
+    assert.ok(mode.maxRadius < 1.001, 'escaped the simulation region');
+  }
+  const [sea, falls, film] = result.modes;
+  assert.ok(sea.spreadZ > sea.spreadY * 1.2, 'the sea should be broad and shallow');
+  assert.ok(falls.spreadY > sea.spreadY * 1.2, 'the waterfall should turn the current upright');
+  assert.ok(film.spreadY > film.spreadZ * 1.5, 'the folded film should be depth-compressed');
   assert.ok(result.radius <= 1.02 && result.radius > 0.45);
   assert.ok(result.meanDisplacement > 0.1);
   assert.ok(result.density > 0.3 && result.density < 2);

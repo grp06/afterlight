@@ -59,13 +59,14 @@ fn visible(v:vec3f)->f32 {
   let r=rnd(&h);let b=rnd(&h);let z=fract(rnd(&h)-u.eye.x/56.)*56.;
   let a=r*TAU;
   let d=(.35+b*b*31.);
-  let p=rot(vec2f(cos(a),sin(a))*d,u.eye.w*.74+u.clock.w*.13);
+  let burst=u.voices.y*pow(max(0.,1.-b),3.);
+  let p=rot(vec2f(cos(a),sin(a))*(d+burst*1.8),u.eye.w*.74+u.clock.w*.13);
   var pos=vec3f(p+vec2f(.8*sin(z*.17+u.body.z),.7*cos(z*.23)),z);
   let base=project(pos);
   let v=vec2f(f32(vertex&1u),f32(vertex/2u))*2.-1.;
   let light=rnd(&h);
-  let size=.00084+.0026*pow(light,9.)+.011*pow(light,81.);
-  let bright=visible(pos)*(.24+u.bands.y*.85+u.rhythm.x*.38)*(.23+2.*light*light);
+  let size=.00084+.0026*pow(light,9.)+.011*pow(light,81.)+.0016*burst;
+  let bright=visible(pos)*(.24+u.bands.y*.85+u.rhythm.x*.38+burst*1.4)*(.23+2.*light*light);
   let dir=normalize(pos.xy+vec2f(.00001));
   let stretch=dot(v,dir)*min(11.,u.load.z*1.5/max(pos.z,.3));
   let delta=(v+dir*stretch)*vec2f(1./u.eye.z,1.)*size;
@@ -78,37 +79,51 @@ fn visible(v:vec3f)->f32 {
   return vec4f(in.c*hot,1.);
 }
 
-// A scored rib is born on each measured half beat. The record keeps its birth
-// distance, note, energy and accent while the listener flies past it.
-@vertex fn ribs(@builtin(vertex_index) vertex:u32,@builtin(instance_index) i:u32)->Projection{
-  let m=u.memory[i/6u];
-  let spoke=f32(i%6u);
-  let pitch=max(0.,m.y);
-  let z=23.+m.x;
-  let t=f32(vertex/2u)/159.;
-  let side=f32(vertex%2u)*2.-1.;
-  let note=TAU*pitch/12.;
-  let arc=TAU*spoke/6.+note+u.eye.w+.065*m.x+u.clock.w*.36;
-  let scale=1.18+.63*m.z+.37*cos(note+.15*m.x);
-  let a=arc+(t-.5)*scale;
-  let crest=sin(t*PI);
-  let ripple=.35*sin(3.*a+note+u.clock.w)+.11*cos(12.*t+note);
-  let r=4.2+.57*m.w+.29*sin(note+3.1*spoke)+.84*(1.-crest)+ripple;
-  let s=fract(pitch/7.+spoke*.167);
-  let arcWidth=(.012+.092*m.w)*crest;
-  let l=r+side*arcWidth;
-  let xy=rot(vec2f(l,0.),a);
-  let p=vec3f(xy+vec2f(u.aim.x,u.aim.y)*z,z+crest*1.3+sin(a*3.+u.clock.w)*.6);
-  let fade=visible(p)*smoothstep(0.,3.,-m.x)*(1.-smoothstep(14.,23.,-m.x));
-  let lit=.26+.5*sq(cos(2.*a+u.clock.w))+1.95*shock(z)+.65*u.rhythm.x;
-  let hue=mix(corona(u.state.x,s),vec3f(1.,.92,.84),.13+.30*crest*crest);
-  let on=(.15+.84*u.act.x+.5*u.section.x)*(.15+.85*m.z)*(.35+.77*m.w);
-  return Projection(project(p),fade*hue*on*lit,vec2f(side,t));
+
+// The upper partials of a sustained voice unfurl an iridescent veil. Each
+// vertex reads the note and attack that were heard at this world distance.
+@vertex fn veil(@builtin(vertex_index) vertex:u32,@builtin(instance_index) inst:u32)->Projection{
+  let row=inst%32u;
+  let wing=inst/32u;
+  let t=f32(vertex/2u)/191.;
+  let f=f32(row+vertex%2u)/32.;
+  let s=f-.5;
+  let side=select(-1.,1.,wing==1u);
+  let z=2.+t*49.;
+  var mid=0.;var loud=0.;var accum=.002;
+  // Read records by birth distance. Inserting a new note leaves the tail in place.
+  for(var j=0;j<32;j++){
+    let m=u.memory[j];
+    let w=exp(-.087*sq((44.+m.x)-z))*step(-62.,m.x);
+    mid+=w*max(0.,m.y)/11.;
+    loud+=w*m.z;
+    accum+=w;
+  }
+  mid/=accum;
+  loud/=accum;
+  let phase=side*u.place.x*TAU;
+  let roll=u.eye.w;
+  let note=mid-.5;
+  let sway=.14*(z+u.eye.x)+phase+.22*u.clock.z;
+  let angle=side*(.99+.53*cos(sway)+.43*note)+s*.81;
+  let drift=sin(3.1*sway+f*6.9+phase);
+  let singing=u.voices.w;
+  let span=1.85+1.7*singing+.52*u.song.y;
+  let height=5.8+1.12*note+1.1*sin(sway)+s*span+.32*drift+.37*shock(z);
+  let along=vec2f(sin(angle),cos(angle))*height;
+  let point=rot(along-u.camera.xy*.70+vec2f(.13,.27)+z*u.aim.xy,roll);
+  let pos=vec3f(point,z);
+  let rim=.26+.81*pow(.5+.5*cos(11.*s+drift+phase),5.);
+  let fade=smoothstep(2.,9.,z)*(1.-smoothstep(34.,51.,z));
+  let hue=corona(u.state.x,.5+.46*sin(2.*s+phase+note*1.84+sway));
+  let color=mix(hue,vec3f(.95,.91,.86),.075+.34*sq(cos(sway*1.7+f*1.3)));
+  let energy=fade*(.18+.82*loud)*(.16+1.45*singing+.97*u.section.z)*rim;
+  return Projection(project(pos),color*energy,vec2f(f,t));
 }
-@fragment fn glassRib(in:Projection)->@location(0) vec4f {
-  let side=in.uv.x;
-  let v=in.uv.y;
-  let sheen=pow(sat(.5+.5*sin(PI*3.*v+u.clock.w*1.5+side*.4)),16.);
-  let b=.038+.11*sheen+.64*exp(-abs(side+.78)*12.)+.16*pow(abs(side),4.);
-  return vec4f(in.c*b,1.);
+@fragment fn velvet(in:Projection)->@location(0) vec4f{
+  let f=in.uv.x;
+  let selvedge=exp(-min(f,1.-f)*180.);
+  let thread=pow(.5+.5*cos(f*TAU*62.),12.)*(1.-smoothstep(.003,.009,fwidth(f)));
+  let filament=pow(.5+.5*cos(f*TAU*6.+.4*sin(in.uv.y*21.)),6.);
+  return vec4f(in.c*(.024+.18*thread+.053*filament+.77*selvedge),1.);
 }

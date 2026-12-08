@@ -7,6 +7,10 @@ struct Score {
   core:vec4f, rotation:vec4f, state:vec4f, load:vec4f, identity:vec4f,
   body:vec4f, controls:vec4f, aim:vec4f, timbre:vec4f,
   gates:array<Gateway,4>, memory:array<vec4f,32>, act:vec4f,
+  place:vec4f, visit:vec4f, voices:vec4f, song:vec4f,
+  notes:array<vec4f,16>, regions:array<vec4f,4>, layers:vec4f,
+  waves:array<vec4f,5>, camera:vec4f,
+  relief:array<vec4f,64>, sun:vec4f, shade:vec4f, stretch:vec4f,
 }
 @group(0) @binding(0) var<uniform> u:Score;
 const PI=3.14159265359;
@@ -36,10 +40,26 @@ fn cold(t:f32)->vec3f {
   return mix(mix(a,vec3f(.024,.77,.59),sat(u.act.y)),vec3f(.052,.31,.83),sat(-u.act.y));
 }
 fn corona(h:f32,side:f32)->vec3f {
-  return mix(warm(h),cold(h),smoothstep(.22,.78,side));
+  let old=mix(warm(h),cold(h),smoothstep(.22,.78,side));
+  let pig=mix(u.sun.rgb,u.shade.rgb,smoothstep(.18,.82,side));
+  return mix(old,pig,u.sun.a);
 }
 fn shock(depth:f32)->f32 {
-  let t=u.state.y;
-  let diff=depth-(t*37.0-1.);
-  return exp(-.100*diff*diff)*u.controls.w;
+  var pressure=0.;
+  for (var i=0;i<5;i++){
+    let w=u.waves[i];
+    let diff=depth-w.z-w.x*37.;
+    pressure=max(pressure,exp(-.105*diff*diff)*w.y);
+  }
+  return pressure;
+}
+fn toFluid(p:vec3f)->vec3f{
+  let a=(p-u.core.xyz)*vec3f(1.,1.,-1.)/u.core.w;
+  let q=rot(a.xy,-u.rotation.z);
+  let yz=rot(vec2f(q.y,a.z),-u.rotation.y);
+  let xz=rot(vec2f(q.x,yz.y),u.rotation.x);
+  return vec3f(xz.x,yz.x,xz.y)/u.stretch.xyz;
+}
+fn fromFluid(p:vec3f)->vec3f{
+  return u.core.xyz+yawPitchRoll(p*u.stretch.xyz,u.rotation.xyz)*vec3f(1.,1.,-1.)*u.core.w;
 }

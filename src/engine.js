@@ -11,13 +11,20 @@ import vault from './shaders/vault.wgsl';
 import sky from './shaders/sky.wgsl';
 import composite from './shaders/composite.wgsl';
 import { Flight } from './flight.js';
+import { World } from './world.js';
+import { Stage, names, words } from './stage.js';
+import { createGrowth } from './growth/index.js';
+import land from './shaders/land.wgsl';
 
 const levels = { auto: 0, light: 390000, high: 4000000, ultra: 10000000 };
 const format = 'rgba16float';
 const asBuffer = (buffer) => ({ buffer });
 const entries = (...resources) => resources.map((resource, binding) => ({ resource, binding }));
 const group = (device, pipeline, ...resources) =>
-  device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: entries(...resources) });
+  device.createBindGroup({
+    layout: pipeline.getBindGroupLayout(0),
+    entries: entries(...resources),
+  });
 
 // Timestamp actual passes. Reading back one tiny sample every five frames
 // never synchronously waits for the GPU or copies any particle positions.
@@ -60,6 +67,7 @@ function profiler(device, stats) {
           return enc.beginComputePass(stamp(desc));
         },
         clearBuffer: (...args) => enc.clearBuffer(...args),
+        copyBufferToBuffer: (...args) => enc.copyBufferToBuffer(...args),
         finish: () => enc.finish(),
       };
     },
@@ -105,7 +113,9 @@ export async function createEngine(canvas, stats, report) {
   const context = canvas.getContext('webgpu');
   const gpu = await initWebGPU(report);
   if (!context || !gpu)
-    throw Error('Afterlight needs WebGPU. Try a recent desktop Chrome with hardware acceleration on.');
+    throw Error(
+      'Afterlight needs WebGPU. Try a recent desktop Chrome with hardware acceleration on.',
+    );
   const { device, info } = gpu;
   stats.timeQueries = device.features.has('timestamp-query');
   stats.adapter = info;
@@ -116,43 +126,62 @@ export async function createEngine(canvas, stats, report) {
     timer = profiler(device, stats);
   const uniforms = device.createBuffer({
     label: 'Score',
-    size: 1200,
+    size: words * 4,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
   const nodes = U.storage(device, 4 * 128 * 384 * 32);
+  const history = U.storage(device, 4 * 128 * 384 * 32);
   const segments = U.storage(device, 4 * 128 * 384 * 4);
   const indirect = U.storage(device, 16, GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_SRC);
-  const sim = await createFluid(device, 40000);
+  const [sim, growth] = await Promise.all([createFluid(device, 40000), createGrowth(device)]);
+  const world = new World(),
+    stage = new Stage();
   const mercury = await createMercury(device, sim);
   const module = (text, name) => makeShader(device, text, name, report);
   const glint = module(score + HASH + glints, 'Charged dust');
-  const render = (label, m, vs, fs, topology = 'triangle-list', blend) =>
+  const terrain = module(score + HASH + land, 'Lithosphere');
+  const render = (label, m, vs, fs, topology = 'triangle-list', blend, depthWrite = false) =>
     device.createRenderPipelineAsync({
       label,
       layout: 'auto',
       vertex: { module: m, entryPoint: vs },
       fragment: { module: m, entryPoint: fs, targets: [{ format, blend }] },
       primitive: { topology },
+      depthStencil:
+        m === glint || m === terrain || label === 'Deep field'
+          ? {
+              format: 'depth32float',
+              depthWriteEnabled: depthWrite,
+              depthCompare: label === 'Deep field' ? 'always' : 'less-equal',
+            }
+          : undefined,
     });
-  const [field, stars, silk, motes, gas, glass, geode, ribs, compact] = await Promise.all([
-    device.createComputePipelineAsync({
-      label: 'Ensamble • currents',
-      layout: 'auto',
-      compute: { module: module(score + sim.sampler + current, 'Current lattice'), entryPoint: 'flow' },
-    }),
-    render('Tracers', glint, 'stars', 'point', 'point-list', BLEND_ADD),
-    render('Threads', glint, 'silk', 'gloss', 'triangle-strip', BLEND_ADD),
-    render('Suspended dust', glint, 'motes', 'sparkle', 'triangle-strip', BLEND_ADD),
-    render('Deep field', module(score + FS_VERT + sky, 'Nebula'), 'vs', 'fs'),
-    render('Reflection', module(score + FS_VERT + composite, 'Event horizon'), 'vs', 'fs'),
-    render('Mandelbox', module(score + FS_VERT + vault, 'Vault'), 'vs', 'fs'),
-    render('Half-beat relief', glint, 'ribs', 'glassRib', 'triangle-strip', BLEND_ADD),
-    device.createComputePipelineAsync({
-      label: 'Visibility',
-      layout: 'auto',
-      compute: { module: module(score + visibility, 'Cull and compact'), entryPoint: 'compact' },
-    }),
-  ]);
+  const [field, stars, silk, motes, gas, glass, geode, compact, floor, forest, mineral, aurora] =
+    await Promise.all([
+      device.createComputePipelineAsync({
+        label: 'Ensamble • currents',
+        layout: 'auto',
+        compute: {
+          module: module(score + sim.sampler + current, 'Current lattice'),
+          entryPoint: 'flow',
+        },
+      }),
+      render('Tracers', glint, 'stars', 'point', 'point-list', BLEND_ADD),
+      render('Threads', glint, 'silk', 'gloss', 'triangle-strip', BLEND_ADD),
+      render('Suspended dust', glint, 'motes', 'sparkle', 'triangle-strip', BLEND_ADD),
+      render('Deep field', module(score + FS_VERT + sky, 'Nebula'), 'vs', 'fs'),
+      render('Reflection', module(score + FS_VERT + composite, 'Event horizon'), 'vs', 'fs'),
+      render('Mandelbox', module(score + FS_VERT + sim.obstacles + vault, 'Vault'), 'vs', 'fs'),
+      device.createComputePipelineAsync({
+        label: 'Visibility',
+        layout: 'auto',
+        compute: { module: module(score + visibility, 'Cull and compact'), entryPoint: 'compact' },
+      }),
+      render('Melodic terrain', terrain, 'bed', 'stone', 'triangle-strip', undefined, true),
+      render('Arches and spires', terrain, 'spine', 'stone', 'triangle-strip', undefined, true),
+      render('Frozen spray', terrain, 'crystal', 'stone', 'triangle-strip', undefined, true),
+      render('Voice membrane', glint, 'veil', 'velvet', 'triangle-strip', BLEND_ADD),
+    ]);
   const noise = device.createTexture({
     size: [256, 256],
     format: 'r8unorm',
@@ -171,29 +200,43 @@ export async function createEngine(canvas, stats, report) {
     addressModeV: 'repeat',
   });
   const ub = asBuffer(uniforms);
-  const chamberBG = group(device, geode, ub);
+  const chamberBG = group(device, geode, ub, growth.view, repeat);
+  const [bedBG, spineBG, mineralBG] = [floor, forest, mineral].map((p) =>
+    group(device, p, ub, growth.view, repeat),
+  );
   const skyBG = group(device, gas, ub, noise.createView(), repeat);
   const fieldBG = group(
     device,
     field,
     ub,
     asBuffer(nodes),
-    asBuffer(sim.positions),
+    asBuffer(history),
     asBuffer(sim.velocityGrid),
+    growth.view,
+    repeat,
   );
   const streamBG = group(device, silk, ub, asBuffer(nodes));
   const glowBG = group(device, stars, ub, asBuffer(nodes), asBuffer(segments));
-  const cullBG = group(device, compact, ub, asBuffer(nodes), asBuffer(segments), asBuffer(indirect));
-  const ribsBG = group(device, ribs, ub);
+  const cullBG = group(
+    device,
+    compact,
+    ub,
+    asBuffer(nodes),
+    asBuffer(segments),
+    asBuffer(indirect),
+  );
   const motesBG = group(device, motes, ub);
+  const veilBG = group(device, aurora, ub);
   let post,
     background,
     view,
     bg,
     phase = 0,
     rock,
-    rockView;
-  const uniformData = new Float32Array(300);
+    rockView,
+    opaque,
+    opaqueView;
+  const uniformData = new Float32Array(words);
   let chamber = 0,
     tone = 0,
     depth = 0;
@@ -244,7 +287,15 @@ export async function createEngine(canvas, stats, report) {
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
     });
     rockView = rock.createView();
-    bg = group(device, glass, ub, view, mercury.view, post.sampler, rockView);
+    opaque?.destroy();
+    opaque = device.createTexture({
+      label: 'Landscape depth',
+      size: [w, h],
+      format: 'depth32float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    opaqueView = opaque.createView();
+    bg = group(device, glass, ub, view, mercury.view, post.sampler, rockView, opaqueView);
     stats.width = w;
     stats.height = h;
   }
@@ -259,11 +310,14 @@ export async function createEngine(canvas, stats, report) {
     pass.setBindGroup(0, bindings);
     pass.draw(n, i);
   };
-  const pass = (encoder, attachment) =>
+  const pass = (encoder, attachment, depthView) =>
     encoder.beginRenderPass({
       colorAttachments: [
         { view: attachment, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] },
       ],
+      depthStencilAttachment: depthView
+        ? { view: depthView, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' }
+        : undefined,
     });
   function frame(f, audio, dt, idle) {
     if (idle) phase += dt;
@@ -296,55 +350,54 @@ export async function createEngine(canvas, stats, report) {
     const data = uniformData;
     data.set(s.data);
     const smooth = (x, y, rate) => x + (y - x) * (1 - Math.exp(-dt * rate));
-    const gate = s.shape.seed;
-    const shape = flight.dna;
-    const lift = Math.min(1, Math.max(0, (s.heroZ - 1.3) / 4), Math.max(0, (26 - s.heroZ) / 5.6));
+    const place = world.sample(f, audio, flight.dna);
+    const regions = s.gateTimes.map((t) => world.region(audio, t, f.t, place));
     const active = idle ? 1 : s.release;
-    // The title view is an instrument preview. During playback, the first
-    // audible phrase grows from the dark and rests settle back into it.
-    const born = idle ? 1 : Math.max(Math.min(1, data[2] * 0.79) * active, Math.sqrt(data[4]) * 0.68);
-    data[30] = born;
-    // A spectral fingerprint selects the material. The mechanical envelope is
-    // continuous across portals, even when a motif returns in a new register.
-    const growth = Math.min(
-      1,
-      Math.max(
-        0,
-        Math.sin(shape.seed * 25.4 + shape.twist * 0.47) * 0.62 + 0.29 + 0.65 * f.build + 0.38 * f.drop,
-      ),
-    );
-    chamber = smooth(chamber, idle ? 0 : growth * active, 1.6);
-    const opacity = idle
-      ? 0.94
-      : Math.min(
-          1,
-          Math.max(
-            0.025,
-            0.4 +
-              0.76 * Math.cos(gate * 18.1) +
-              0.38 * flight.power +
-              0.18 * f.drop -
-              0.34 * f.breakdown,
-          ),
-        );
-    const amountOfGlass = opacity * (1 - 0.77 * chamber);
-    // Some themes carry a dark horizon. Others open all the way through.
-    data[35] = idle
+    const born = idle
       ? 1
-      : Math.min(
-          1,
-          Math.max(0.015, 0.31 - 0.83 * Math.cos(gate * 14.8 + 1.9) + 0.68 * f.build + 0.26 * f.drop),
-        ) *
-        (1 - 0.74 * chamber);
-    const radius = idle ? 0.84 : 0.74 + 0.14 * Math.sin(gate * 13) + 0.05 * flight.power;
-    s.fluid.scale *= radius;
-    data[23] = s.fluid.scale;
-    data[27] = lift * amountOfGlass * born;
-    tone = smooth(tone, idle ? 0 : Math.sin(shape.seed * 22.32), 1.25);
-    depth = smooth(depth, idle ? 0.72 : 0.27 + 0.68 * shape.complexity, 1.65);
-    data.set([chamber, tone, depth, shape.twist], 296);
-    stats.vault = chamber;
-    stats.liquid = data[27];
+      : Math.max(Math.min(1, data[2] * 1.7 + active * 0.3), Math.sqrt(data[4]) * 0.72);
+    data[30] = born;
+    // Reserve the eclipse for the title. While flying, the local fluid and
+    // its three solid obstructions occupy the very same rotated coordinates.
+    const near = Math.min(1, Math.max(0, (s.heroZ - 2.4) / 6.4));
+    const far = Math.min(1, Math.max(0, (26 - s.heroZ) / 4.3));
+    const glassWeight = idle ? 0.92 : near * near * (3 - 2 * near) * far * born;
+    data[35] = idle ? 0.92 : 0;
+    if (!idle) {
+      const directions = [-0.06, 0.08, -0.08, 0.14];
+      const bank = data[19];
+      const lean = s.shape.seed > 0.5 ? 1 : -1;
+      const x = (place.seed - 0.5) * 1.65 + lean * [0.28, 5.15, 4.4, 3.48][place.kind];
+      const y = [-3.15, -0.34, -1.24, -2.5][place.kind];
+      const d = s.fluid;
+      d.scale = (5.4 + 0.78 * place.growth) * (1 + 0.048 * data[5] + 0.075 * f.drop);
+      d.stretch = [
+        [1.88, 0.6, 1.66],
+        [0.7, 1.72, 1.02],
+        [0.84, 1.17, 1.16],
+        [1.07, 1.22, 1.07],
+      ][place.kind];
+      d.center[0] += Math.cos(bank) * x - Math.sin(bank) * y;
+      d.center[1] += Math.sin(bank) * x + Math.cos(bank) * y;
+      d.yaw = (place.seed - 0.5) * 0.92 + 0.11 * Math.sin(data[3] * 0.71);
+      d.pitch = directions[place.kind] + 0.11 * Math.sin(data[3] * 0.44);
+      d.roll = bank + lean * 0.18 * Math.cos(place.seed * 31);
+      data.set([d.center[0], d.center[1], s.heroZ, d.scale, d.yaw, d.pitch, d.roll], 20);
+    }
+    data.set(s.fluid.stretch || [1, 1, 1], 688);
+    data[27] = glassWeight;
+    chamber = idle ? 0 : glassWeight;
+    tone = smooth(tone, idle ? 0 : Math.sin(place.seed * 25.4), 2.25);
+    depth = smooth(depth, idle ? 0.72 : 0.27 + 0.68 * flight.dna.complexity, 1.65);
+    data.set([chamber, tone, depth, flight.dna.twist], 296);
+    const raw = device.createCommandEncoder({ label: 'Afterlight' });
+    const enc = timer?.wrap(raw, post) || raw;
+    timer?.mark(0);
+    const advance = dt * (idle ? 0.4 : active);
+    const event = { ...f, dt: advance, time: data[2], hit: data[4], kick: data[5], place, idle };
+    sim.step(enc, event);
+    const layer = growth.step(enc, event, place, advance, sim);
+    stage.pack(data, s, f, place, layer, regions, growth, dt, idle);
     Object.assign(stats, {
       t: f.t,
       hit: data[4],
@@ -357,18 +410,23 @@ export async function createEngine(canvas, stats, report) {
       bpm: f.bpm || 0,
       section: f.section || 'idle',
       echo: flight.dna.returnStrength,
+      vault: chamber,
+      liquid: glassWeight,
+      restored: sim.cacheHits,
+      place: place.id,
+      kind: place.kind,
+      landmark: names[place.kind],
+      visits: place.visits,
+      scar: place.scar,
+      growth: place.growth,
+      tile: layer,
+      nextCrossing: s.crossingTime,
+      lastCrossing: s.lastCrossing,
+      gate: s.idx,
+      gateZ: s.heroZ,
+      pressureAge: s.age,
     });
     device.queue.writeBuffer(uniforms, 0, data);
-    const raw = device.createCommandEncoder({ label: 'Afterlight' });
-    const enc = timer?.wrap(raw, post) || raw;
-    timer?.mark(0);
-    sim.step(enc, {
-      ...f,
-      dt: dt * (idle ? 0.4 : s.release),
-      time: data[2],
-      hit: data[4],
-      kick: data[5],
-    });
     timer?.mark(1);
     mercury.render(enc, s.fluid);
     timer?.mark(2);
@@ -385,10 +443,16 @@ export async function createEngine(canvas, stats, report) {
     const cavern = pass(enc, rockView);
     if (chamber > 0.008) draw(cavern, geode, chamberBG);
     cavern.end();
-    const light = pass(enc, view);
+    const light = pass(enc, view, opaqueView);
     draw(light, gas, skyBG);
+    if (!idle) {
+      draw(light, floor, bedBG, 386, 256);
+      draw(light, forest, spineBG, 98, 4 * 112 * 7);
+      if (glassWeight > 0.015) draw(light, mineral, mineralBG, 14, 96 * 96);
+    }
+    if (!idle) draw(light, aurora, veilBG, 384, 64);
     draw(light, silk, streamBG, 768, 512);
-    if (!idle) draw(light, ribs, ribsBG, 320, 192);
+
     light.setPipeline(stars);
     light.setBindGroup(0, glowBG);
     light.drawIndirect(indirect, 0);
@@ -404,8 +468,8 @@ export async function createEngine(canvas, stats, report) {
       enc,
       out,
       {
-        exposure: 0.88 + 0.105 * data[4] + 0.09 * f.drop,
-        bloom: opts.bloom + 0.1 * f.air,
+        exposure: (idle ? 0.88 : 0.81) + 0.14 * data[4] + 0.04 * f.drop,
+        bloom: opts.bloom * (idle ? 1 : 0.72) + 0.075 * f.air,
         vignette: 0.73,
         lift: [0.004, 0.006, 0.016],
         grain: 0.016,
@@ -422,11 +486,19 @@ export async function createEngine(canvas, stats, report) {
     device,
     opts,
     flight,
+    world,
+    growth,
     resize,
     aim,
     reset() {
       flight.reset();
       sim.reset();
+      world.reset();
+      stage.reset();
+      growth.reset();
+      const encoder = device.createCommandEncoder();
+      encoder.clearBuffer(history);
+      device.queue.submit([encoder.finish()]);
       chamber = tone = depth = 0;
     },
   };

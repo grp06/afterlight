@@ -16,13 +16,16 @@ export function createLiveAnalyzer(sampleRate, emit) {
   }
   const low = crossover(155),
     presence = crossover(1850, 0.54),
-    top = crossover(2600);
+    top = crossover(2600),
+    floorBand = crossover(82),
+    fizz = crossover(5400);
   const state = [];
-  const power = new Float64Array(5);
-  // Quadrature resonators at C2..B5. Decimate before the bank, then
+  const power = new Float64Array(7);
+  // Quadrature resonators at C2..B6. Decimate before the bank, then
   // combine the channels' powers so wide, phase-inverted notes survive.
   const skip = Math.max(1, Math.round(sampleRate / 6000));
-  const notes = 48,
+  const notes = 60,
+    partials = new Float64Array(notes),
     poleR = new Float64Array(notes),
     poleI = new Float64Array(notes),
     gain = new Float64Array(notes),
@@ -38,7 +41,85 @@ export function createLiveAnalyzer(sampleRate, emit) {
   }
   let pan = 0,
     hue = 0;
-  function music(gate) {
+  // Keep register before folding into pitch classes. The last octave supplies
+  // upper-partial evidence. A semitone peak must rise above both neighbours
+  // and survive two hops before it can steer the flight.
+  let melody = -1,
+    lastNote = -1,
+    candidate = -1,
+    sustained = 0,
+    interval = 0,
+    gap = 0,
+    lead = 0,
+    vocal = 0,
+    richness = 0;
+  const voices = new Float64Array(12);
+  function trackVoice(gate, rms) {
+    let best = -1,
+      weight = 0,
+      formants = 0;
+    const reference = Math.max(0.00005, rms, 0.12 * peak[3]) * Math.sqrt(state.length);
+    // The decimated bank can fold a bright cymbal into its pitched region.
+    // Reject frames without underlying midrange support before tracking a note.
+    const tonalGate = gate * unit(2.8 * (1 - current[2] / (current[3] + 1e-10)));
+    voices.fill(0);
+    for (let j = 0; j < notes; j++) {
+      const left = spectrum[j - 1] || 0,
+        right = spectrum[j + 1] || 0;
+      const energy = spectrum[j] - 0.67 * (left + right);
+      const amplitude = Math.sqrt(Math.max(0, energy)) / reference;
+      partials[j] = follow(partials[j], tonalGate * amplitude, 0.54, 0.24);
+    }
+    for (let j = 12; j < 48; j++) {
+      const a = partials[j];
+      if (a < 0.026) continue;
+      // Score an overtone stack without mistaking its fifth or octave for
+      // another chord member. Avoid claiming that midrange energy alone is a voice.
+      const pair = Math.min(a, partials[j + 12]);
+      const third = Math.min(a, partials[j + 19] || 0);
+      const fourth = Math.min(a, partials[j + 24] || 0);
+      const lower = Math.max(partials[j - 12], partials[j - 19] || 0);
+      const salience =
+        (a + 0.58 * pair + 0.38 * third + 0.2 * fourth) *
+        (0.66 + 0.34 * unit((j - 12) / 13)) *
+        (melody === j + 36 ? 1.18 : 1);
+      if (salience > weight) {
+        weight = salience;
+        best = j + 36;
+      }
+      voices[j % 12] = Math.max(voices[j % 12], Math.max(0, a - 0.43 * lower));
+      if (j < 34) formants = Math.max(formants, Math.sqrt(pair * (third + 0.6 * fourth)));
+    }
+    let total = 0,
+      strongest = 0;
+    for (let j = 0; j < 12; j++) {
+      strongest = Math.max(strongest, voices[j]);
+      total += voices[j];
+    }
+    const pitch = tonalGate > 0.1 && weight > 0.056 ? best : -1;
+    if (pitch >= 0) {
+      gap = 0;
+      if (candidate === pitch && pitch !== melody) {
+        interval = lastNote < 0 ? 0 : pitch - lastNote;
+        lastNote = melody = pitch;
+        sustained = 0;
+      }
+      if (melody === pitch) sustained++;
+    } else if (++gap >= 4) {
+      melody = -1;
+      interval = sustained = 0;
+      if (gap > 45) lastNote = -1;
+    }
+    candidate = pitch;
+    lead = follow(lead, pitch >= 0 ? unit((weight - 0.046) * 2.05) : 0, 0.55, 0.18);
+    const texture = unit(((total - strongest) / (0.1 + strongest)) * 0.54);
+    richness = follow(richness, gate * texture, 0.21, 0.1);
+    // A sustained harmonic stack in a vocal register is a proxy. Reed and
+    // string sounds can legitimately excite this surface too.
+    vocal = follow(vocal, gate * unit((formants - 0.018) * 7) * unit(sustained / 10), 0.17, 0.085);
+    return { melody, interval, lead, harmony: richness, vocal };
+  }
+  function music(gate, rms) {
     const l = state[0][6],
       r = state[1]?.[6] ?? l;
     pan += 0.13 * ((r - l) / (l + r + 1e-9) - pan);
@@ -51,9 +132,10 @@ export function createLiveAnalyzer(sampleRate, emit) {
     let sum = 0,
       tonal = 0,
       max = 0;
-    for (let j = 0; j < notes; j++) {
+    // Keep the original C2..B5 range for the bar fingerprint.
+    for (let j = 0; j < 48; j++) {
       const power = spectrum[j];
-      const near = 0.5 * ((spectrum[j - 1] || 0) + (spectrum[j + 1] || 0));
+      const near = 0.5 * ((spectrum[j - 1] || 0) + (j === 47 ? 0 : spectrum[j + 1]));
       // Reject broadband events. Reduce the lowest octave's influence so
       // a kick or a sustained sub does not mask the harmony.
       const v = Math.max(0, power - 1.35 * near);
@@ -80,12 +162,18 @@ export function createLiveAnalyzer(sampleRate, emit) {
       const change = Math.atan2(y, x) / (2 * Math.PI) - hue;
       hue = (1 + hue + 0.06 * tone * (change - Math.round(change))) % 1;
     }
-    return { pan, chroma, tone, hue };
+    return { pan, chroma, tone, hue, ...trackVoice(gate, rms) };
   }
   function accumulate(samples, from, to, s) {
     let [l1, l2, h1, h2] = s;
     let m1 = s[7 + 2 * notes],
       m2 = s[8 + 2 * notes],
+      d1 = s[9 + 2 * notes],
+      d2 = s[10 + 2 * notes],
+      t1 = s[11 + 2 * notes],
+      t2 = s[12 + 2 * notes],
+      sub = 0,
+      hiss = 0,
       snap = 0;
     let bass = 0,
       body = 0,
@@ -117,6 +205,17 @@ export function createLiveAnalyzer(sampleRate, emit) {
       m2 = 2 * mLow - m2;
       const hp = x - Math.SQRT2 * hb - hpLow,
         mid = hpLow - lp - Math.SQRT2 * lb;
+      const db = floorBand.a * d1 + floorBand.b * (x - d2),
+        dl = d2 + floorBand.b * d1 + floorBand.c * (x - d2);
+      d1 = 2 * db - d1;
+      d2 = 2 * dl - d2;
+      const tb = fizz.a * t1 + fizz.b * (x - t2),
+        tl = t2 + fizz.b * t1 + fizz.c * (x - t2);
+      t1 = 2 * tb - t1;
+      t2 = 2 * tl - t2;
+      const th = x - Math.SQRT2 * tb - tl;
+      sub += dl * dl;
+      hiss += th * th;
       bass += lp * lp;
       body += mid * mid;
       air += hp * hp;
@@ -134,7 +233,13 @@ export function createLiveAnalyzer(sampleRate, emit) {
     s[6] += total;
     s[7 + 2 * notes] = m1;
     s[8 + 2 * notes] = m2;
+    s[9 + 2 * notes] = d1;
+    s[10 + 2 * notes] = d2;
+    s[11 + 2 * notes] = t1;
+    s[12 + 2 * notes] = t2;
     power[4] += snap;
+    power[5] += sub;
+    power[6] += hiss;
   }
 
   // Fit periods to real attacks. A candidate must explain several distinct
@@ -230,18 +335,19 @@ export function createLiveAnalyzer(sampleRate, emit) {
     lock = bestLock;
   }
 
-  const history = Array.from({ length: 20 }, () => new Float64Array(5));
-  const current = new Float64Array(5),
-    previous = new Float64Array(5);
-  const rises = new Float64Array(5),
-    peak = new Float64Array(5),
-    noise = new Float64Array(5);
+  const history = Array.from({ length: 20 }, () => new Float64Array(power.length));
+  const current = new Float64Array(power.length),
+    previous = new Float64Array(power.length);
+  const rises = new Float64Array(power.length),
+    peak = new Float64Array(power.length),
+    noise = new Float64Array(power.length);
   const edges = new Float64Array(12);
   let samples = 0,
     step = 0,
     next = Math.round(sampleRate / 500),
     prior = 0;
   let bass = 0,
+    sub = 0,
     mid = 0,
     high = 0,
     brightness = 0,
@@ -260,11 +366,15 @@ export function createLiveAnalyzer(sampleRate, emit) {
     const gate = unit((rms - 0.000045) / (0.0004 + 0.018 * peak[3]));
     // Compare adjacent 20 ms windows. Subtract the recent typical rise per
     // band to reject stationary noise and the oscillations of sustained bass.
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < power.length; i++) {
       const value = Math.sqrt(current[i]),
         before = Math.sqrt(previous[i]);
       peak[i] = Math.max(value, peak[i] * (value < 0.08 * peak[i] ? 0.987 : 0.997));
-      const floor = Math.max(0.0005, peak[i], peak[3] * (i === 2 || i === 4 ? 0.055 : 0.16));
+      const floor = Math.max(
+        0.0005,
+        peak[i],
+        peak[3] * (i === 6 ? 0.026 : i === 2 || i === 4 ? 0.055 : 0.16),
+      );
       const change = (gate * Math.max(0, value - before)) / floor;
       rises[i] = unit((change - 0.065 - 2.65 * noise[i]) * 1.45);
       noise[i] = follow(noise[i], Math.min(0.3, change), 0.035, 0.013);
@@ -275,8 +385,17 @@ export function createLiveAnalyzer(sampleRate, emit) {
     const color = unit((Math.sqrt(current[2]) / (rms + 0.0001)) * 1.65);
     const loud = gate * Math.sqrt(unit(rms / ref));
     bass = follow(bass, gate * pressure, 0.41, 0.088);
-    mid = follow(mid, gate * unit(Math.sqrt(current[1]) / Math.max(peak[1], 0.18 * ref)), 0.45, 0.11);
+    mid = follow(
+      mid,
+      gate * unit(Math.sqrt(current[1]) / Math.max(peak[1], 0.18 * ref)),
+      0.45,
+      0.11,
+    );
     high = follow(high, gate * treble, 0.62, 0.13);
+    // Subtract overlapping upper-bass energy so a 220 Hz note cannot
+    // normalize its own filter leakage into a full-strength sub signal.
+    const bottom = 1.3 * Math.sqrt(current[5]) - 0.42 * Math.sqrt(current[0]);
+    sub = follow(sub, gate * unit(bottom / Math.max(0.5 * ref, 0.84 * peak[5])), 0.31, 0.06);
     brightness = follow(brightness, gate * color, 0.078, 0.039);
     energy = follow(energy, loud, 0.13, 0.04);
     level = follow(level, loud, 0.72, 0.16);
@@ -334,7 +453,10 @@ export function createLiveAnalyzer(sampleRate, emit) {
     const confidence = period ? lock * unit((1.6 - (t - phase) / period) / 0.52) : 0;
     const nextBeat = confidence ? phase + (Math.floor((t - phase) / period) + 1) * period : null;
     emit({
-      ...music(gate),
+      ...music(gate, rms),
+      sub,
+      hissRise: rises[6],
+      hissPower: Math.sqrt(current[6]),
       rms,
       lowRise: kick,
       snapRise: rises[4],
@@ -363,7 +485,7 @@ export function createLiveAnalyzer(sampleRate, emit) {
     const count = channels.length;
     if (!count) return;
     if (state.length > count) state.length = count;
-    while (state.length < count) state.push(new Float64Array(9 + 2 * notes));
+    while (state.length < count) state.push(new Float64Array(13 + 2 * notes));
     for (let from = 0; from < channels[0].length; ) {
       const n = Math.min(next - samples, channels[0].length - from);
       for (let c = 0; c < count; c++) accumulate(channels[c], from, from + n, state[c]);
@@ -375,7 +497,7 @@ export function createLiveAnalyzer(sampleRate, emit) {
       const size = samples - Math.round((step * sampleRate) / 500);
       const oldest = history[step % 20],
         middle = history[(step + 10) % 20];
-      for (let i = 0; i < 5; i++) {
+      for (let i = 0; i < power.length; i++) {
         const value = power[i] / (size * count * 10);
         previous[i] = Math.max(0, previous[i] + middle[i] - oldest[i]);
         current[i] = Math.max(0, current[i] + value - middle[i]);

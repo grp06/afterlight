@@ -16,8 +16,10 @@ struct Cell {
 }
 struct Score {
   dt: f32, bass: f32, energy: f32, hit: f32,
-  air: f32, drop: f32, build: f32, radius: f32,
-  axis: vec3f, wobble: f32,
+  air: f32, drop: f32, build: f32, t: f32,
+  seed: f32, kind: f32, scar: f32, growth: f32,
+  sub: f32, fracture: f32, vocal: f32, hat: f32,
+  lead: f32, harmony: f32, melody: f32, interval: f32,
   phase: vec4f,
 }
 @group(0) @binding(0) var<uniform> s: Score;
@@ -103,9 +105,65 @@ fn pressure(@builtin(global_invocation_id) gid: vec3u) {
   }
 }
 
-// A tide rotating through the fluid replaces the rectangular tank and mouse.
-// Pitch orients the lobes. Bass spins up the ring, a build contracts it, and
-// an off-axis kick drives sheets and jets out of the free surface.
+// These are force fields, not target particle positions. Changing a place
+// preserves mass, momentum and the full deformation gradient. Each field
+// selects a different way to feed the free surface against the pillars.
+fn drivingForce(p:vec3f, m:f32, normal:vec3f) -> vec3f {
+  let phase = s.seed*6.2831853 + s.t*1.47;
+  let heave = s.bass*.41 + s.sub*.64;
+  let flow = .36 + .34*s.energy + .45*heave;
+  let note = s.lead*(s.melody-.5);
+  let wave = sin(4.6*p.x + 1.6*p.z - phase + .7*s.phase.x);
+  let crossWave = cos(4.*p.z + 2.2*p.y + phase*.74);
+  var force:vec3f;
+  if (s.kind < .5) {
+    // Suspended sea. Orthogonal swells steepen against opposing currents.
+    let tide = -.18 + wave*(.14+.18*heave) + (.08+.13*s.vocal)*crossWave;
+    force = vec3f(flow*(.47 + 1.45*p.z), 4.7*(tide-p.y), -1.6*flow*p.x);
+    force.x += .42*crossWave + note;
+  } else if (s.kind < 1.5) {
+    // Two curtains. Gravity accelerates the nearer spill and a return
+    // current carries water up behind the wall, replenishing the crest.
+    let dz = p.z - .12*wave - .09*note;
+    let face = clamp(7.*dz,-1.,1.);
+    let bend = smoothstep(.32,.77,abs(p.y));
+    let head = .23 + .125*s.harmony;
+    force = vec3f(.5*wave+.74*s.interval,
+                  -face*(1.15+flow*1.6)*(1.-bend)-1.8*p.y*bend,
+                  4.8*(head*face-dz)*(1.-bend)+3.7*p.y*bend);
+    force.x += .38*crossWave;
+  } else if (s.kind < 2.5) {
+    // A singing, pleated film. The lead moves the ridge, sustained tones
+    // widen the folds and a shear across their faces winds the edges.
+    let accordion = (4.9+1.4*s.harmony)*p.y+3.1*p.x-phase+2.3*note;
+    let ridge = (.19+.16*s.vocal)*sin(accordion)+.12*wave;
+    force = vec3f(-p.y*flow*1.84+.65*s.interval,
+                   p.x*flow*1.84+.44*crossWave, (ridge-p.z)*5.6);
+  } else {
+    // Alternating pressure vents feed fountains. Gravity carries detached
+    // drops back through the jets. The accompaniment steers the vents.
+    let v1 = p.xz-vec2f(.31+.17*s.phase.z,.16*s.phase.y+note*.32);
+    let v2 = p.xz+vec2f(.36+.09*s.phase.w,.19*s.phase.x);
+    let bore = exp(-15.*min(dot(v1,v1),dot(v2,v2)));
+    let jet = (2.65+2.6*heave+1.6*s.hit)*bore*(1.-smoothstep(.16,.81,p.y));
+    let swirl = (.66+.41*s.harmony)*vec2f(p.z,-p.x);
+    let draw = 1.36*(.2-p.y)*p.xz;
+    force = vec3f(swirl.x-draw.x,jet-.82-.59*p.y,swirl.y-draw.y);
+  }
+  // A drop releases stored pressure. Snares tear a narrow seam through
+  // the sheet, while high-frequency energy predominantly strikes the spray.
+  let seam = dot(p.xz,s.phase.xy)+.38*p.y-.2*s.interval;
+  let crack = clamp(15.*seam,-1.,1.)*exp(-10.*seam*seam);
+  let skin = 1.-smoothstep(.32,2.6,m);
+  let crest = sin(dot(p,vec3f(15.,-8.,11.))+phase*2.7);
+  force += normal*((.64+skin)*s.hit+1.41*s.drop-1.06*s.build+.15*s.scar);
+  force += vec3f(s.phase.x,.38,s.phase.y)*crack*(3.35*s.fracture+.56*s.hit);
+  force += skin*(.46*s.air+1.72*s.hat+.75*s.fracture)
+           *vec3f(crest,crossWave+.5,cos(8.*p.y+phase));
+  force += (.21*s.growth+.29*s.sub)*vec3f(-p.z, wave, p.x);
+  return force;
+}
+
 @compute @workgroup_size(64)
 fn advect(@builtin(global_invocation_id) gid: vec3u) {
   let i = gid.x;
@@ -117,30 +175,18 @@ fn advect(@builtin(global_invocation_id) gid: vec3u) {
   let p = (vec3f(grid) + .5 - center) / (center - 3.);
   let dist = length(p);
   let normal = p / max(dist, .001);
-  let h = dot(p, s.axis);
-  let plane = p - h * s.axis;
-  let radial = length(plane);
-  let n = plane / max(radial, .001);
-  let tangent = cross(s.axis, n);
-  let wave = vec2f(n.x * n.x - n.y * n.y, 2. * n.x * n.y);
-  let fold = dot(wave, s.phase.xy);
-  let lobes = dot(vec2f(wave.x * n.x - wave.y * n.y, wave.x * n.y + wave.y * n.x), s.phase.zw);
-  let lift = (.18 + .16 * s.energy + .09 * s.air) * fold;
-  let orbit = s.radius + (.085 + .18 * s.bass) * lobes;
-  var force = n * ((orbit - radial) * 2.5 - .08) + s.axis * ((lift - h) * 2.85);
-  force += tangent * (.19 + .27 * s.bass + .18 * s.energy + .17 * s.wobble * fold);
-  force += normal * ((.47 + .62 * lobes) * s.hit + .56 * s.drop);
-  force += s.axis * (s.hit * .98 * lobes + s.drop * .91 * fold);
-  // A pair of narrow moving jets can peel away from the bulk. Surface
-  // cells receive more impulse, while the compressive wave still propagates
-  // back through the pressure solve.
-  let nozzle = smoothstep(.72, .995, abs(fold)) * (1. - .72 * smoothstep(.3, 3.1, m));
-  let jet = nozzle * (2.7 * s.hit + 2.6 * s.drop + .58 * s.air);
-  force += jet * (s.axis * fold + tangent * lobes - n * .54);
-  force += tangent * (s.air + .66 * s.hit) * sin(dot(p, vec3f(9.2, 13., 5.1)) + 4. * s.phase.x);
-  force -= normal * max(0., dist - .80) * 14.;
+  var force = drivingForce(p,m,normal);
+  force -= normal * max(0.,dist-.79)*16.;
   var v = readVector(i) / m;
-  v += (force - .32 * v) * s.dt;
+  v += (force - .29 * v) * s.dt;
+
+  // Forbid inward velocity through the shared solid. Preserve tangential
+  // momentum so the two sides of an intercepted jet form distinct wakes.
+  let wall = barrierFrame(p,s.seed,s.kind,s.scar);
+  let spacing = 1./(center-3.);
+  let inward = min(dot(wall.xyz,v),0.);
+  let influence = 1.-smoothstep(.28*spacing,1.6*spacing,wall.w);
+  v += wall.xyz*influence*(min(1.25,max(0.,.32-wall.w/spacing))-inward);
   // Soft spherical containment, then a CFL limiter for nearly massless cells.
   v -= normal * max(0., dot(normal, v)) * smoothstep(.87, 1., dist);
   v *= min(1., 4.5 * inverseSqrt(max(.001, dot(v, v))));
@@ -174,7 +220,18 @@ fn g2p(@builtin(global_invocation_id) gid: vec3u) {
     }
   }
   let center = .5 * f32(SIDE);
-  let next = clamp(p + s.dt * v, vec3f(1.01), vec3f(f32(SIDE) - 1.01));
+  let scale = center - 3.;
+  var local = (p+s.dt*v-center)/scale;
+  // The final non-penetration constraint deals with thin tips and cells
+  // that just became solid. Limit recovery speed at a change of place.
+  let wall = barrierFrame(local,s.seed,s.kind,s.scar);
+  let margin = .36/scale;
+  if (wall.w < margin) {
+    local += wall.xyz*min(margin-wall.w, .92/scale);
+    v -= wall.xyz*min(0.,dot(v,wall.xyz));
+  }
+  local *= min(1.,inverseSqrt(max(.001,dot(local,local))));
+  let next = center + local*scale;
   particles[id].C = B * 4.;
   particles[id].v = v;
   particles[id].p = next;

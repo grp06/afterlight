@@ -142,6 +142,13 @@ function tick(f, now) {
       stats.width + ' × ' + stats.height + '   ' + (stats.particles / 1e6).toFixed(2) + 'M budget',
       stats.drawn != null ? (stats.drawn / 1e6).toFixed(2) + 'M submitted' : '',
       (stats.fluid / 1000).toFixed(0) + 'k fluid particles',
+      stats.place ? stats.landmark + '  ' + stats.place + '  /  Visit ' + stats.visits : '',
+      stats.place
+        ? Math.round(100 * stats.growth) +
+          '% grown   ' +
+          Math.round(100 * stats.scar) +
+          '% fractured'
+        : '',
       (f.bpm ? Math.round(f.bpm) + ' BPM   ' : '') +
         (stats.motif ? 'Motif ' + stats.motif + (stats.echo > 0.12 ? ' ↺' : '') : ''),
     ]

@@ -111,7 +111,7 @@ export async function createMercury(device, fluid) {
   }
   function render(
     encoder,
-    { center, scale, yaw = 0, pitch = 0, roll = 0, fov, aspect = width / height },
+    { center, scale, yaw = 0, pitch = 0, roll = 0, stretch, fov, aspect = width / height },
   ) {
     const cy = Math.cos(yaw),
       sy = Math.sin(yaw);
@@ -133,12 +133,21 @@ export async function createMercury(device, fluid) {
     data[12] = -cx * sy * scale;
     data[13] = sx * scale;
     data[14] = cx * cy * scale;
+    // Project the active fluid tile into the proportions of its channel.
+    // Ray marching and contact queries use the corresponding inverse map.
+    if (stretch) {
+      for (let row = 4; row < 16; row += 4) for (let j = 0; j < 3; j++) data[row + j] *= stretch[j];
+      data[3] *= Math.cbrt(stretch[0] * stretch[1] * stretch[2]);
+    }
     data[16] = tan * aspect;
     data[17] = tan;
     data[18] = 1 / width;
     data[19] = 1 / height;
-    data[20] = Math.max(1, 2.2 * Math.abs(scale) - center[2]);
-    data[21] = (radius * height) / (2 * tan);
+    data[20] = Math.max(
+      1,
+      2.2 * Math.abs(scale) * (stretch ? Math.max(...stretch) : 1) - center[2],
+    );
+    data[21] = (data[3] * height) / (2 * tan);
     device.queue.writeBuffer(uniforms, 0, data);
     for (const [pipeline, bindings, descriptor] of passes) {
       const pass = encoder.beginRenderPass(descriptor);

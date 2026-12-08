@@ -520,6 +520,7 @@ function analyzeTrack(channels, sampleRate, makeAnalyzer, makeConductor, makeTra
   const keys = conductor.fields;
   const frames = F + preRoll;
   for (const key of keys) map[key] = new Float32Array(frames);
+  map.melody.fill(-1);
   const tracker = makeTracker(true);
   map.noteMemory = new Float32Array(frames * 12);
   map.chroma = new Float32Array(frames * 12);

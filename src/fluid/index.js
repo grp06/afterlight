@@ -2,37 +2,35 @@
 // The solver and its render positions stay on the GPU throughout playback.
 import source from './splash.wgsl';
 import sample from './sample.wgsl';
+import obstacles from './barrier.wgsl';
 
 const tau = 2 * Math.PI;
 const unit = (x) => Math.max(0, Math.min(1, Number.isFinite(x) ? x : 0));
 
-// Low-discrepancy volume samples in a twisted annulus. Correct the cross-section
-// radius for the Jacobian so the first scatter doesn't detonate the inner rim.
+// A low-discrepancy slab of water, swept into a wave. The per-particle
+// volume follows the grid resolution, so density matches across budgets.
 function seed(count, scale, center) {
   const particles = new Float32Array(count * 20);
   const points = new Float32Array(count * 4);
-  const ring = 0.54 * scale;
-  const tube = Math.sqrt(count / (2 * Math.PI ** 2 * ring * 2.65));
+  const radius = 0.78 * scale;
+  const height = count / (2.75 * Math.PI * radius ** 2);
   for (let i = 0; i < count; i++) {
-    const a = ((i + 0.5) * tau) / count,
-      cs = Math.cos(a),
-      sn = Math.sin(a);
-    const b = tau * ((i * 0.7548776662466927) % 1);
-    const r = tube * Math.sqrt((i * 0.5698402909980532 + 0.5) % 1);
-    const bend = ring + scale * (0.06 * Math.cos(3 * a + 0.7) + 0.028 * Math.sin(5 * a));
-    const x = r * Math.cos(b);
-    const radius = bend + x + (tube * tube - r * r) / (2 * bend);
-    const z = r * Math.sin(b) + scale * 0.15 * Math.sin(2 * a + 0.4);
+    const a = tau * ((i * 0.7548776662466927) % 1);
+    const r = radius * Math.sqrt((i + 0.5) / count);
+    const x = Math.cos(a) * r;
+    const z = Math.sin(a) * r;
+    const h = ((i * 0.5698402909980532 + 0.5) % 1) - 0.5;
+    const y = h * height + scale * (0.14 * Math.sin((4 * x + z) / scale) - 0.09);
     const off = i * 20,
       p = i * 4;
-    particles[off] = center + radius * cs;
-    particles[off + 1] = center + radius * sn;
+    particles[off] = center + x;
+    particles[off + 1] = center + y;
     particles[off + 2] = center + z;
-    particles[off + 4] = -0.72 * sn;
-    particles[off + 5] = 0.72 * cs;
-    particles[off + 6] = 0.21 * Math.cos(2 * a);
-    points[p] = (radius * cs) / scale;
-    points[p + 1] = (radius * sn) / scale;
+    particles[off + 4] = 0.4 + (0.46 * z) / scale;
+    particles[off + 5] = 0.3 * Math.cos((4 * x + z) / scale);
+    particles[off + 6] = (-0.37 * x) / scale;
+    points[p] = x / scale;
+    points[p + 1] = y / scale;
     points[p + 2] = z / scale;
     points[p + 3] = 0.88;
   }
@@ -51,12 +49,21 @@ export async function createFluid(device, count = 40000) {
       usage: flags | GPUBufferUsage.COPY_DST,
     });
   const { STORAGE, UNIFORM, COPY_SRC, VERTEX } = GPUBufferUsage;
-  const particles = buffer('affine particles', 80 * count, STORAGE);
-  const cells = buffer('mass and momentum', 16 * side ** 3, STORAGE);
+  const particles = buffer('affine particles', 80 * count, STORAGE | COPY_SRC);
+  const cells = buffer('mass and momentum', 16 * side ** 3, STORAGE | COPY_SRC);
   const positions = buffer('surface', 16 * count, STORAGE | VERTEX | COPY_SRC);
-  const uniforms = buffer('score', 64, UNIFORM);
-  const data = new Float32Array(16);
-  const module = device.createShaderModule({ label: 'Splash MLS-MPM', code: source });
+  // Cache eight off-camera places at the production particle budget.
+  // Each slot includes the affine velocities and the exact surface splats.
+  const bytes = particles.size + positions.size;
+  const cacheCapacity = Math.min(8, Math.floor((32 * 1024 * 1024) / bytes));
+  const archive = buffer('dormant places', bytes * cacheCapacity, COPY_SRC);
+  const sleeping = new Map();
+  const unused = [];
+  let activePlace = 0,
+    cacheHits = 0;
+  const uniforms = buffer('score', 96, UNIFORM);
+  const data = new Float32Array(24);
+  const module = device.createShaderModule({ label: 'Splash MLS-MPM', code: obstacles + source });
   const layout = device.createBindGroupLayout({
     label: 'Splash buffers',
     entries: [uniforms, particles, cells, positions].map((_, binding) => ({
@@ -74,7 +81,7 @@ export async function createFluid(device, count = 40000) {
     })),
   });
   function destroy() {
-    for (const b of [uniforms, particles, cells, positions]) b.destroy();
+    for (const b of [uniforms, particles, cells, positions, archive]) b.destroy();
   }
   const stages = await Promise.all(
     ['p2g', 'pressure', 'advect', 'g2p'].map((entryPoint) =>
@@ -95,6 +102,10 @@ export async function createFluid(device, count = 40000) {
     pitchY,
     advanced = false;
   function reset() {
+    activePlace = cacheHits = 0;
+    sleeping.clear();
+    unused.length = 0;
+    for (let i = 0; i < cacheCapacity; i++) unused.push(i * bytes);
     pitchPhase = 0;
     pitchX = 1;
     pitchY = 0;
@@ -108,8 +119,52 @@ export async function createFluid(device, count = 40000) {
     }
   }
   reset();
+  // A full cache can still restore its oldest entry. Exchange that slot
+  // with the current state using the grid as temporary space. The next
+  // scatter starts from a clear grid, so no additional allocation or CPU
+  // synchronization is needed, even for a 250,000-particle solve.
+  function visit(encoder, id) {
+    const previous = activePlace;
+    if (id === previous) return false;
+    activePlace = id;
+    const incoming = sleeping.get(id);
+    if (!previous && !incoming) return false;
+    let slot;
+    if (incoming) {
+      slot = incoming.slot;
+      sleeping.delete(id);
+      cacheHits++;
+    } else if (unused.length) {
+      slot = unused.pop();
+    } else {
+      const oldest = sleeping.keys().next().value;
+      slot = sleeping.get(oldest).slot;
+      sleeping.delete(oldest);
+    }
+    if (previous) sleeping.set(previous, { slot, pitchPhase, pitchX, pitchY });
+    else unused.push(slot);
+    if (incoming) ({ pitchPhase, pitchX, pitchY } = incoming);
+    for (const live of [particles, positions]) {
+      if (!incoming) {
+        encoder.copyBufferToBuffer(live, 0, archive, slot, live.size);
+      } else {
+        for (let i = 0; i < live.size; i += cells.size) {
+          const n = Math.min(cells.size, live.size - i);
+          if (previous) encoder.copyBufferToBuffer(live, i, cells, 0, n);
+          encoder.copyBufferToBuffer(archive, slot + i, live, i, n);
+          if (previous) encoder.copyBufferToBuffer(cells, 0, archive, slot + i, n);
+        }
+      }
+      slot += live.size;
+    }
+    return !!incoming;
+  }
   function step(encoder, frame) {
-    if (!(frame.dt > 0)) return;
+    const restored = visit(encoder, frame.idle ? 0 : frame.place?.id || 0);
+    if (!(frame.dt > 0)) {
+      if (restored) encoder.clearBuffer(cells);
+      return;
+    }
     advanced = true;
     // Keep the same simulation rate at 24, 30, 60 and 120 Hz. At most two
     // bounded CFL steps, even after the tab has been asleep for a long time.
@@ -128,8 +183,9 @@ export async function createFluid(device, count = 40000) {
     const hit = Math.max(unit(frame.kick), unit(frame.hit) * 0.7);
     const drop = unit(frame.drop),
       build = unit(frame.build);
-    const twist = 0.4 * t + 0.52 * Math.sin(0.31 * t + pitchPhase);
-    const tilt = 0.53 * Math.sin(t * 0.66) + 0.26 * Math.cos(t * 0.41 - pitchPhase);
+    const place = frame.place;
+    const note = Number.isFinite(frame.melody) && frame.melody >= 0 ? frame.melody : 60;
+    const interval = Math.max(-12, Math.min(12, frame.interval || 0));
     data[0] = (dt * 10) / substeps;
     data[1] = bass;
     data[2] = energy;
@@ -137,15 +193,23 @@ export async function createFluid(device, count = 40000) {
     data[4] = unit(frame.air);
     data[5] = drop;
     data[6] = build;
-    data[7] = 0.54 + 0.075 * Math.sin(t * 0.86 + pitchPhase) - 0.32 * build;
-    data[8] = Math.sin(tilt) * Math.cos(twist);
-    data[9] = Math.sin(tilt) * Math.sin(twist);
-    data[10] = Math.cos(tilt);
-    data[11] = 0.74 + 0.26 * Math.cos(t * 1.21);
-    data[12] = Math.cos(t * 0.76 + pitchPhase);
-    data[13] = Math.sin(t * 0.76 + pitchPhase);
-    data[14] = Math.cos(t * 1.46 - pitchPhase);
-    data[15] = Math.sin(t * 1.46 - pitchPhase);
+    data[7] = t;
+    data[8] = unit(place?.seed ?? 0.5);
+    data[9] = Math.min(3, Math.max(0, Math.round(place?.kind || 0)));
+    data[10] = unit(place?.scar);
+    data[11] = unit(place?.growth);
+    data[12] = unit(frame.sub);
+    data[13] = unit(frame.fracture);
+    data[14] = unit(frame.vocal);
+    data[15] = unit(frame.hat);
+    data[16] = unit(frame.lead);
+    data[17] = unit(frame.harmony);
+    data[18] = unit((note - 36) / 48);
+    data[19] = interval / 12;
+    data[20] = Math.cos(pitchPhase);
+    data[21] = Math.sin(pitchPhase);
+    data[22] = Math.cos(1.53 * t + pitchPhase);
+    data[23] = Math.sin(1.53 * t + pitchPhase);
     device.queue.writeBuffer(uniforms, 0, data);
     for (let substep = 0; substep < substeps; substep++) {
       encoder.clearBuffer(cells);
@@ -160,6 +224,10 @@ export async function createFluid(device, count = 40000) {
   }
   return {
     count,
+    cacheCapacity,
+    get cacheHits() {
+      return cacheHits;
+    },
     positions,
     radius: 0.62 / scale,
     step,
@@ -167,6 +235,7 @@ export async function createFluid(device, count = 40000) {
     destroy,
     side,
     velocityGrid: cells,
+    obstacles,
     sampler: sample.replace('SPLASH_SIDE_VALUE', String(side)),
   };
 }
