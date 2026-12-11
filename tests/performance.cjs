@@ -101,7 +101,7 @@ const url = process.env.URL || 'http://127.0.0.1:43129/';
         // Pause the UI loop, but drive the actual renderer at 60 exact score samples per second.
         a.pause();
         window.manual = true;
-        e.opts.quality = 'high';
+        e.opts.quality = mode;
         e.resize();
         e.reset();
         const startMs = performance.now();
@@ -159,10 +159,15 @@ const url = process.env.URL || 'http://127.0.0.1:43129/';
         }
       });
     }
+    const cinematic = process.env.CINEMATIC === '1' ? await measure('cinematic') : undefined;
+    assert.deepEqual(cinematic?.errors ?? [], []);
     assert.deepEqual(errors, []);
     assert.deepEqual(high.errors, []);
     if (process.env.REPORT)
-      fs.writeFileSync(process.env.REPORT, JSON.stringify({ info, adaptive, high }, null, 2));
+      fs.writeFileSync(
+        process.env.REPORT,
+        JSON.stringify({ info, adaptive, high, cinematic }, null, 2),
+      );
   } finally {
     await browser.close();
   }

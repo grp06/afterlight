@@ -34,7 +34,14 @@ function render(now) {
   const idle = audio.mode === 'idle';
   const frame = audio.sample(performance.now()) || waiting;
   const running = idle || audio.playing;
-  if (running && !cadence.due(now, idle ? 30 : engine.opts.fps, first)) {
+  if (
+    running &&
+    !cadence.due(
+      now,
+      idle ? 30 : engine.opts.fps || (engine.opts.quality === 'cinematic' ? 60 : 0),
+      first,
+    )
+  ) {
     requestAnimationFrame(render);
     return;
   }
@@ -158,6 +165,7 @@ function tick(f, now) {
       stats.width + ' × ' + stats.height + '   ' + (stats.particles / 1e6).toFixed(2) + 'M budget',
       stats.drawn != null ? (stats.drawn / 1e6).toFixed(2) + 'M submitted' : '',
       (stats.fluid / 1000).toFixed(0) + 'k fluid particles',
+      stats.place ? stats.strokes + ' sounding ribs' + (stats.iris ? '   ·   release' : '') : '',
       (stats.cacheBytes / 1048576).toFixed(1) + ' MiB world cache',
       stats.place ? stats.landmark + '  ' + stats.place + '  /  Visit ' + stats.visits : '',
       stats.place

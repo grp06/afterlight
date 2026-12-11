@@ -84,6 +84,7 @@ function planFor(map) {
 function copyHistory(src, dst) {
   dst.chroma = src.chroma.slice();
   dst.rings = src.rings.slice();
+  dst.strokes = src.strokes.slice();
   dst.chords = src.chords.slice();
 }
 function extend(plan, map, base) {
@@ -132,6 +133,13 @@ export class Flight {
     this.dna = blank();
     this.active = 0;
     this.rings = [];
+    this.strokes = [];
+    this.lastStrike = -100;
+    this.lastCut = -100;
+    this.melody = -1;
+    this.elevation = 0;
+    this.solo = 0;
+    this.build = 0;
     this.chords = [];
     this.waves = [];
     this.predicted = new WeakMap();
@@ -148,6 +156,10 @@ export class Flight {
     this.power = 0;
     this.suspension = 0;
     this.drift = 0;
+    this.trackX = 0;
+    this.trackY = 0;
+    this.aperture = 0;
+    this.leading = null;
     this.lastBirth = -1;
     this.lastSound = -100;
     this.speed = 0;
@@ -177,6 +189,12 @@ export class Flight {
     out.power = smooth(this.power, u.bass, 2.8);
     out.suspension = smooth(this.suspension, u.suspension, 2.2);
     out.pan = smooth(this.pan, u.pan, 1.8);
+    out.elevation = smooth(this.elevation, u.elevation, 2.5);
+    out.solo = smooth(this.solo, u.solo, 2.3);
+    out.build = smooth(this.build, u.build, 2.8);
+    out.trackX = smooth(this.trackX, u.trackX, 3.7);
+    out.trackY = smooth(this.trackY, u.trackY, 3.7);
+    out.aperture = smooth(this.aperture, u.aperture, 4.2);
     out.light = smooth(this.light, u.brightness, 2);
     out.impulse = this.impulse * Math.exp(-dt * 6);
     out.hue = smooth(this.hue, u.hue, 0.82);
@@ -221,7 +239,38 @@ export class Flight {
               14 * f.drop)) *
         (1 - 0.33 * f.breakdown);
     this.hue ??= g.hue;
+    // Track the sounding architecture in world space. A projected rib is
+    // most legible 8–20 units out. Ease off before it reaches the lens.
+    // Reprise shots approach from the other bank. The longitudinal path
+    // remains exactly the same and the user's steering stays additive.
+    let tx = 0,
+      ty = 0,
+      total = 0.48,
+      aperture = 0;
+    for (let i = this.strokes.length - 1; i >= 0; i--) {
+      const mark = this.strokes[i];
+      const z = mark.x - this.distance + 19 + mark.drop * 7;
+      const age = f.t - mark.at;
+      if (z < -7 || age > 11) break;
+      const focus = ease(3, 11, z) * (1 - ease(18, 24, z)) * ease(0.06, 0.47, age);
+      const weight = focus * (mark.voice + 0.76 * mark.lead);
+      const side = (mark.seed > 0.5 ? 1 : -1) * (g.returnStrength > 0.35 ? -1 : 1);
+      const tip =
+        (8.5 +
+          5 * Math.max(-0.6, Math.min(1, (mark.pitch - 55) / 27)) +
+          3.1 * mark.lead +
+          4.2 * mark.drop) *
+          0.58 -
+        4.25;
+      tx += weight * side * (0.5 + 0.45 * mark.bass);
+      ty += weight * tip;
+      total += weight;
+      aperture = Math.max(aperture, mark.drop * ease(2, 14, z));
+    }
     this.forces = {
+      trackX: tx / total,
+      trackY: ty / total,
+      aperture,
       at: f.t,
       active,
       desired,
@@ -230,6 +279,9 @@ export class Flight {
       suspension: f.breakdown * active,
       bass: f.bass,
       pan: f.pan,
+      elevation: f.melody >= 0 ? Math.tanh((f.melody - 63) / 13) : 0,
+      solo: sat(0.6 * (f.vocal || 0) + 0.45 * (f.lead || 0)),
+      build: f.build || 0,
       brightness: f.brightness,
       chroma: f.chroma,
       hue: g.hue - Math.round(g.hue - this.hue),
@@ -238,6 +290,41 @@ export class Flight {
     };
     // A phrase establishes its topology. The twelve lanes retain local harmonic detail.
     if (sounding) {
+      // A stroke is an immutable bit of architecture at the distance where
+      // we heard the sound. File checkpoints also retain these records.
+      const events = (map || live)?.events || [];
+      const e = events[before(events, f.t)];
+      const strike =
+        e &&
+        e.time > this.lastStrike &&
+        e.time >= f.t - step - 0.0001 &&
+        Math.max(e.weight, e.kick, e.drop || 0) > 0.23;
+      const cut = f.fracture > 0.19 && f.t - this.lastCut > 0.105;
+      const pitch = f.melody >= 0 && f.lead > 0.12 ? Math.round(f.melody) : -1;
+      const note =
+        pitch >= 0 && pitch !== this.melody && f.t - (this.strokes.at(-1)?.at ?? -5) > 0.12;
+      if (strike || cut || note) {
+        const at = strike ? e.time : f.t;
+        if (strike) this.lastStrike = at;
+        if (cut) this.lastCut = f.t;
+        if (pitch >= 0) this.melody = pitch;
+        const x = this.course?.at(at).distance ?? this.distance - (f.t - at) * this.speed;
+        this.strokes.push({
+          at,
+          x,
+          pitch: pitch >= 0 ? pitch : (f.pitch || 0) + 54,
+          interval: f.interval || 0,
+          voice: f.vocal || 0,
+          lead: f.lead || 0,
+          cut: cut ? f.fracture : 0,
+          hat: f.hat || 0,
+          bass: f.sub ?? f.bass,
+          hit: strike ? e.kick : 0,
+          drop: strike ? e.drop || 0 : 0,
+          seed: g.seed,
+        });
+        if (this.strokes.length > 32) this.strokes.shift();
+      }
       const key = Math.floor((this.distance + 10) / period);
       if (key !== this.lastBirth) {
         this.chords.push(
@@ -306,6 +393,14 @@ export class Flight {
     }
     if (lead) waves.sort((a, b) => b[1] - a[1]);
     this.waves = waves.slice(0, 5);
+    const latest = events[before(events, f.t)];
+    this.leading =
+      latest &&
+      latest.time > this.lastStrike &&
+      latest.time > (this.forces?.at ?? -1) &&
+      Math.max(latest.weight, latest.kick, latest.drop || 0) > 0.23
+        ? latest
+        : null;
   }
   update(f, player) {
     const map = player.mode === 'file' ? player.score : null;
@@ -414,8 +509,25 @@ export class Flight {
     const angle = heading + turn * (1 - 2 * shape.returnStrength);
     const bank = sweep * Math.sin(angle) * (0.16 + 0.26 * shape.complexity);
     const dive = sweep * (1.3 + 1.8 * shape.openness) * (1 + 0.3 * shape.returnStrength);
+    // Frame the growth front. Lift out of a bass trench with the build,
+    // skim it in the rest, follow pitched lines, then reveal the full span.
+    // All envelopes live in the seekable integrator, never a render timer.
+    const solo = state.solo,
+      rise = state.build;
+    const lift = idle
+      ? 0
+      : sweep *
+        (2.45 * rise +
+          1.12 * state.elevation * solo -
+          1.7 * rest -
+          0.75 * state.power +
+          0.37 * state.trackY);
+    const reveal = idle
+      ? 0
+      : 0.19 * state.aperture + sweep * (0.14 * rise + 0.084 * shape.returnStrength - 0.1 * solo);
     const fov =
       1.04 +
+      reveal +
       0.098 * state.energy +
       0.08 * drop +
       0.022 * k +
@@ -424,8 +536,9 @@ export class Flight {
     const scale = 1 / Math.tan(fov * 0.5);
     const release = idle ? 0.85 : state.active;
     const roll =
-      (idle ? -0.26 : 0.26 * Math.sin(0.093 * travel + state.drift) + 0.09 * state.pan + bank) +
-      look[2];
+      (idle
+        ? -0.26
+        : 0.19 * Math.sin(0.093 * travel + state.drift) + 0.09 * state.pan + 0.76 * bank) + look[2];
     const facing = (z, s) => {
       const x = 2.75 * Math.sin(z * 0.063 + s * 0.65) + 1.24 * Math.sin(z * 0.119) - 1.7;
       const y = 1.44 * Math.cos(z * 0.09 + s * 0.44) - 1.18;
@@ -433,6 +546,13 @@ export class Flight {
     };
     const eye = facing(travel, state.drift);
     const orbit = rest * (1 - Math.exp(-6 * sweep));
+    eye[0] +=
+      sweep *
+      (0.97 * state.trackX +
+        0.96 * solo * state.elevation +
+        1.2 * state.pan +
+        0.67 * rise * Math.sin(angle));
+    eye[1] += lift;
     eye[0] += dive * Math.cos(angle) + orbit * 1.1 * Math.sin(move * 0.97);
     eye[1] +=
       dive * (0.62 * Math.sin(angle) + 0.38 * Math.cos(heading)) +
@@ -441,8 +561,16 @@ export class Flight {
     const anchor = (z) => {
       const at = facing(travel + z, state.drift);
       const steer = idle ? 0.18 : 1;
-      let x = steer * (at[0] - eye[0]) + z * (0.045 * state.pan + look[0]);
-      let y = steer * (at[1] - eye[1]) + z * (0.016 * Math.sin(move * 0.42) + look[1] + 0.025);
+      let x = steer * (at[0] - eye[0]) + z * (0.045 * state.pan + look[0] - 0.044 * state.trackX);
+      let y =
+        steer * (at[1] - eye[1]) +
+        z *
+          (0.016 * Math.sin(move * 0.42) +
+            look[1] +
+            0.025 +
+            lift * 0.022 -
+            sweep * 0.026 * solo -
+            0.021 * state.trackY);
       return [Math.cos(roll) * x - Math.sin(roll) * y, Math.sin(roll) * x + Math.cos(roll) * y];
     };
     const hue = idle ? 0.015 : (state.hue ?? g.hue);
@@ -570,8 +698,65 @@ export class Flight {
       if (r) data.set([r.x - travel, r.pitch, r.energy, Math.max(r.bass, r.onset)], off);
       else data.set([-90, -1, 0, 0], off);
     }
+    // Show sub-tick attacks on their first audible frame. The next fixed
+    // integration tick commits the permanent record at the same onset.
+    let rows = this.strokes;
+    if (this.leading && !idle) {
+      const e = this.leading;
+      rows = [
+        ...rows.slice(-31),
+        {
+          at: e.time,
+          x: this.course?.at(e.time).distance ?? travel - (f.t - e.time) * state.speed,
+          pitch: f.melody >= 0 ? f.melody : (f.pitch || 0) + 54,
+          interval: f.interval || 0,
+          voice: f.vocal || 0,
+          lead: f.lead || 0,
+          cut: 0,
+          hat: f.hat || 0,
+          bass: f.sub ?? f.bass,
+          hit: e.kick,
+          drop: e.drop || 0,
+          seed: g.seed,
+        },
+      ];
+    }
+    const strokes = new Float32Array(16 * rows.length);
+    let strokeCount = 0;
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const row = rows[i];
+      const age = f.t - row.at;
+      const z = row.x - travel + 19 + row.drop * 7;
+      if (z < -10 || age < 0 || age > 11) continue;
+      const a = anchor(z);
+      const index = 16 * strokeCount++;
+      strokes.set(
+        [
+          a[0],
+          a[1],
+          z,
+          age,
+          row.pitch,
+          row.interval,
+          row.voice,
+          row.lead,
+          row.cut,
+          row.hat,
+          row.bass,
+          row.hit,
+          row.drop,
+          row.seed,
+          row.x,
+          row.at,
+        ],
+        index,
+      );
+    }
+
     return {
       data,
+      strokes: strokes.subarray(0, strokeCount * 16),
+      lift,
       fluid,
       release,
       heroZ,

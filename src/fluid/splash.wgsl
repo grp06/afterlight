@@ -21,12 +21,39 @@ struct Score {
   sub: f32, fracture: f32, vocal: f32, hat: f32,
   lead: f32, harmony: f32, melody: f32, interval: f32,
   phase: vec4f,
+  bed: vec4f, // bank, colony layer, age of falling crown, enabled
 }
 @group(0) @binding(0) var<uniform> s: Score;
 @group(0) @binding(1) var<storage, read_write> particles: array<Particle>;
 @group(0) @binding(2) var<storage, read_write> cells: array<Cell>;
 @group(0) @binding(3) var<storage, read_write> positions: array<vec4f>;
 
+@group(0) @binding(5) var<storage,read_write> deposits:array<vec4f>;
+@group(0) @binding(6) var<storage,read_write> flux:array<atomic<u32>>;
+@group(0) @binding(7) var growthAtlas:texture_2d_array<f32>;
+fn elevation(ij:vec2u)->f32{
+ return riverRock(bedXZ(ij),s.seed)+deposits[u32(s.bed.x)*4096u+bedId(ij)].x;
+}
+// Every moving particle contributes shear and sediment only where it touches
+// the bed. No CPU readback. The next gather collides with the new contour.
+@compute @workgroup_size(64)
+fn erode(@builtin(global_invocation_id) g:vec3u){
+  let k=g.x;
+  let idx=u32(s.bed.x)*4096u+k;
+  let ij=vec2u(k%64u,k/64u);
+  let grain=atomicExchange(&flux[k],0u);
+  let touch=min(1.,f32(grain&65535u)*.16);
+  let shear=min(1.,f32(grain>>16u)*.013);
+  var life=vec4f(0.);
+  if(s.bed.y>=0.){life=textureLoad(growthAtlas,vec2i(ij*4u+2u),i32(s.bed.y),0);}
+  let old=deposits[idx];
+  let period=min(s.dt,.21);
+  let quiet=touch*(1.-.85*shear);
+  let mineral=clamp(old.y+period*(quiet*(.061+.1*s.hat)+.027*life.a-.025*shear),0.,1.);
+  let channel=exp(-46.*pow(abs(bedXZ(ij).x-.16*sin(f32(ij.y)*.16+s.seed*6.)),2.));
+  let bed=clamp(old.x+period*(.022*quiet+.011*life.g+.013*mineral-.062*shear-.022*s.sub*channel-.047*old.x),-.19,.18);
+  deposits[idx]=vec4f(bed,mineral,max(touch,old.z*exp(-.21*period)),shear);
+}
 fn weight3(d: vec3f) -> mat3x3f {
   return mat3x3f(.5 * (.5 - d) * (.5 - d), .75 - d * d, .5 * (.5 + d) * (.5 + d));
 }
@@ -161,6 +188,12 @@ fn drivingForce(p:vec3f, m:f32, normal:vec3f) -> vec3f {
   force += skin*(.46*s.air+1.72*s.hat+.75*s.fracture)
            *vec3f(crest,crossWave+.5,cos(8.*p.y+phase));
   force += (.21*s.growth+.29*s.sub)*vec3f(-p.z, wave, p.x);
+  if(s.bed.w>.5){
+    let impulse=exp(-pow(abs((s.bed.z-.52)*24.),2.));
+    let delta=p-vec3f(0.,-.13,.12);
+    let strength=impulse*exp(-6.*dot(delta,delta));
+    force+=vec3f(8.*delta.x,5.4,8.*delta.z)*strength;
+  }
   return force;
 }
 
@@ -224,6 +257,22 @@ fn g2p(@builtin(global_invocation_id) gid: vec3u) {
   var local = (p+s.dt*v-center)/scale;
   // The final non-penetration constraint deals with thin tips and cells
   // that just became solid. Limit recovery speed at a change of place.
+  if(s.bed.w>.5 && local.y<.13){
+    let ij=clamp(bedCoord(local.xz),vec2u(1u),vec2u(62u));
+    let floorY=elevation(ij);
+    let gap=local.y-floorY;
+    if(gap<.057){
+      let dx=vec2u(1u,0u);
+      let dz=vec2u(0u,1u);
+      let n=normalize(vec3f(elevation(ij-dx)-elevation(ij+dx),.06349,elevation(ij-dz)-elevation(ij+dz)));
+      let push=smoothstep(0.,.056,.057-gap);
+      let shear=u32(clamp(length(v)*8.,0.,48.));
+      atomicAdd(&flux[bedId(ij)],1u+(shear<<16u));
+      local.y+=clamp(.013-gap,0.,.034);
+      v-=n*min(dot(v,n),0.)*push;
+      v*=1.-.032*push;
+    }
+  }
   let wall = barrierFrame(local,s.seed,s.kind,s.scar);
   let margin = .36/scale;
   if (wall.w < margin) {

@@ -12,6 +12,8 @@ const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const root = path.resolve(__dirname, '..');
 const out = path.resolve(process.argv[2] || 'evidence/Perihelion.mp4');
+const mode = process.env.FILM_QUALITY || 'high';
+assert(['high', 'cinematic'].includes(mode));
 const fps = +(process.env.FPS || 60);
 const seconds = +(process.env.DURATION || 90);
 const width = +(process.env.WIDTH || 1920),
@@ -32,7 +34,7 @@ const hash = (data) => createHash('sha256').update(data).digest('hex');
 
 // The same renderer, solver, analysis and flight path run in an isolated page.
 // Frame index determines simulated time, regardless of encoder or GPU speed.
-async function capture({ fps, frames, width, height, audio }) {
+async function capture({ fps, frames, width, height, audio, mode }) {
   const config = {
     codec: 'avc1.64002A',
     width,
@@ -63,7 +65,7 @@ async function capture({ fps, frames, width, height, audio }) {
   };
   check();
   device.pushErrorScope('validation');
-  engine.opts.quality = 'high';
+  engine.opts.quality = mode;
   engine.resize();
   if (canvas.width !== width || canvas.height !== height)
     throw Error('Viewport exceeds the renderer’s fixed high-quality pixel budget');
@@ -222,6 +224,7 @@ async function capture({ fps, frames, width, height, audio }) {
     places,
     sections,
     motifs,
+    mode,
     renderSeconds: (performance.now() - started) / 1000,
   };
 }
@@ -276,6 +279,7 @@ async function render() {
         frames,
         width,
         height,
+        mode,
         audio: fs.readFileSync(song, 'base64'),
       });
       assert.deepEqual(errors, []);

@@ -2,6 +2,7 @@
 struct Gateway {
   origin:vec4f, shape:vec4f, color:vec4f, randoms:vec4f, notes:array<vec4f,3>,
 }
+struct Stroke { origin: vec4f, pitch: vec4f, drum: vec4f, seed: vec4f }
 struct Score {
   clock:vec4f, rhythm:vec4f, bands:vec4f, section:vec4f, eye:vec4f,
   core:vec4f, rotation:vec4f, state:vec4f, load:vec4f, identity:vec4f,
@@ -11,6 +12,8 @@ struct Score {
   notes:array<vec4f,16>, regions:array<vec4f,4>, layers:vec4f,
   waves:array<vec4f,5>, camera:vec4f,
   relief:array<vec4f,64>, sun:vec4f, shade:vec4f, stretch:vec4f, budget:vec4f,
+  climates:array<vec4f,4>, born:array<vec4f,16>, climate:vec4f, stage:vec4f,
+  strokes:array<Stroke,32>, biome:vec4f,
 }
 @group(0) @binding(0) var<uniform> u:Score;
 const PI=3.14159265359;
@@ -62,4 +65,16 @@ fn toFluid(p:vec3f)->vec3f{
 }
 fn fromFluid(p:vec3f)->vec3f{
   return u.core.xyz+yawPitchRoll(p*u.stretch.xyz,u.rotation.xyz)*vec3f(1.,1.,-1.)*u.core.w;
+}
+
+// One remote source for the sky, volume and specular highlights. The
+// direction is inertial through a bank. Pitch pulls it toward the skyline.
+fn beacon()->vec2f{
+  let swing=.27*sin(.042*u.clock.z+.21*u.body.z)+.12*(u.climate.w-u.climate.y);
+  let height=.115+.11*u.climate.z+.05*sin(.13*u.clock.z)+.012*u.stage.x;
+  return rot(vec2f(swing,height),u.eye.w)+u.aim.xy*.46;
+}
+fn daylight()->vec3f{
+  let lamp=mix(u.sun.rgb,u.shade.rgb,.27+.44*u.climate.z);
+  return mix(lamp,vec3f(1.,.83,.58),.38+.16*u.section.x);
 }

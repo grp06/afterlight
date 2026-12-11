@@ -244,6 +244,60 @@ try {
     fluid.reset();
     visit(1, 0);
     const empty = (await matches(start)) && fluid.cacheHits === 0 && fluid.cacheBytes === 0;
+    // A readback is only used by this test. Compare identical pressure
+    // inputs with and without the evolving bed, then revisit its GPU page.
+    const shore = (id, dt, landscape = true) => {
+      const enc = gpu.createCommandEncoder();
+      fluid.step(enc, {
+        dt,
+        place: { id, kind: 0, seed: 0.63, scar: 0.3 },
+        sub: 0.8,
+        hat: 0.6,
+        bass: 0.7,
+        energy: 0.8,
+        landscape,
+      });
+      gpu.queue.submit([enc.finish()]);
+    };
+    async function sampleBed() {
+      const encoder = gpu.createCommandEncoder();
+      const bytes = 4096 * 16;
+      encoder.copyBufferToBuffer(fluid.beds, fluid.bed * bytes, readout, 0, bytes);
+      gpu.queue.submit([encoder.finish()]);
+      await readout.mapAsync(GPUMapMode.READ);
+      const row = new Float32Array(readout.getMappedRange(), 0, 4096 * 4).slice();
+      readout.unmap();
+      if (!row.every(Number.isFinite)) throw Error('Non-finite shore');
+      return row;
+    }
+    fluid.reset();
+    for (let i = 0; i < 90; i++) shore(1, 1 / 60, false);
+    const control = await read(fluid.positions);
+    fluid.reset();
+    for (let i = 0; i < 90; i++) shore(1, 1 / 60);
+    const stream = await read(fluid.positions);
+    const bed = await sampleBed();
+    const height = bed.filter((_, i) => i % 4 === 0);
+    const deposited = bed.filter((v, i) => i % 4 === 1 && v > 0.005).length;
+    const wet = bed.filter((v, i) => i % 4 === 2 && v > 0.01).length;
+    const altered = stream.filter((v, i) => i % 4 !== 3 && Math.abs(v - control[i]) > 0.001).length;
+    shore(2, 0);
+    const clean = (await sampleBed()).every((x) => x === 0);
+    shore(1, 0);
+    const recalled = (await sampleBed()).every((x, i) => x === bed[i]);
+    fluid.reset();
+    shore(1, 0);
+    const drained = (await sampleBed()).every((x) => x === 0);
+    const basin = {
+      min: Math.min(...height),
+      max: Math.max(...height),
+      deposited,
+      wet,
+      altered,
+      clean,
+      recalled,
+      drained,
+    };
     const error = (await gpu.popErrorScope())?.message;
     contacts.destroy();
     place.destroy();
@@ -254,6 +308,7 @@ try {
     return {
       error,
       modes,
+      basin,
       cache: { initialBytes, fullBytes, capacity: k, cacheHits, restored, resumed, evicted, empty },
       transition,
       voiceEffect: voiceEffect / fluid.count,
@@ -270,6 +325,9 @@ try {
   console.log(result);
   assert.equal(result.error, undefined);
   assert.equal(result.reset, true);
+  const b = result.basin;
+  assert(b.min < -0.01 && b.max > 0 && b.wet > 20 && b.deposited > 10);
+  assert(b.altered > 100 && b.clean && b.recalled && b.drained);
   assert.deepEqual(result.cache, {
     initialBytes: 0,
     fullBytes: 8 * result.count * 76,

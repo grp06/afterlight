@@ -42,6 +42,18 @@ const assert = require('node:assert/strict');
       assert(b.time > a.time + 0.8);
       assert(Math.abs(b.score - b.time) < 0.09, 'displayed score diverged from playback');
     }
+    await page.selectOption('#quality', 'cinematic');
+    await page.waitForFunction(() => afterlight.stats.particles === 5200000);
+    const start = await read();
+    await page.waitForTimeout(1000);
+    const end = await read();
+    const observed = ((end.frames - start.frames) * 1000) / (end.at - start.at);
+    console.log('Cinematic Auto', observed.toFixed(1), 'fps');
+    assert.equal(end.rate, 0);
+    assert(observed > 0 && observed < 63);
+    assert(Math.abs(end.score - end.time) < 0.09);
+    assert.deepEqual(await page.evaluate(() => afterlight.stats.errors), []);
+    await page.selectOption('#quality', 'auto');
     await page.click('#done');
     await page.click('#stop');
     await page.route('**/*.score', (route) =>

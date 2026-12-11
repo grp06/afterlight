@@ -47,5 +47,22 @@ fn folded(p:vec3f)->vec2f{
   col+=hue*haze*(.012+.08*plane)*(.18+u.section.x+u.identity.y);
   col+=vec3f(.022,.039,.079)*sq(sat(.18+warp.x*.69))*exp(-3.*length(uv));
   col*=.56+.62*u.state.z+.095*u.rhythm.x;
+  if(u.controls.x<.5){
+    let lamp=beacon();
+    let sun=daylight();
+    let disc=length(uv-lamp);
+    let night=mix(.24,.80,u.climate.z);
+    col*=night;
+    // Diffraction rings and veils of dust at the far end of the flight.
+    let horizon=rot(uv-lamp,-u.eye.w);
+    let radius=.023+.013*u.climate.w+.005*u.rhythm.y;
+    let ring=exp(-abs(disc-radius)*390.);
+    let penumbra=smoothstep(.0,.023,disc-radius);
+    let band=exp(-abs(horizon.y)*135.)*exp(-abs(horizon.x)*6.);
+    let halo=exp(-disc*8.)*(.36+.48*steam)+.13*exp(-disc*2.7);
+    col+=sun*((halo+band*.32)*penumbra+ring*2.1);
+    col+=sun*(1.-smoothstep(.0,radius,disc))*.016;
+    col+=hue*.052*cloud(base*1.4+steam)*exp(-abs(horizon.y)*5.);
+  }
   return vec4f(col,1.);
 }

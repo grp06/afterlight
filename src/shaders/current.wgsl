@@ -209,6 +209,10 @@ fn flow(@builtin(global_invocation_id) gid:vec3u) {
     let front=shock(c.z+stream.p.z*c.w);
     stream.p.y+=.083*front*(.62+w*.76);
     stream.p.x+=.041*front*cos(12.*x+phi);
+    // Leave negative space in the unheard part of a phrase.
+    stream.p.x*=1.+.56*u.biome.z;
+    stream.p.y+=u.biome.z*(.64+.47*lane);
+    stream.light*=(.16+.56*smoothstep(.0,.29,contour.w)+.18*reg.w)*(1.-.5*u.biome.z);
     stream.light*=.86+.87*front+.33*u.song.x+.52*abs(voice);
     let dust=pow(sat(.5+.5*cos(x*51.+w*2.1+phi+lane*2.4)),8.)*u.voices.y;
     stream.width+=dust*.091;

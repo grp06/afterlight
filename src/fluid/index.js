@@ -1,5 +1,6 @@
 // Adapted from matsuoka-601/Splash, mls-mpm/mls-mpm.ts at 3df5d621, MIT.
 // The solver and its render positions stay on the GPU throughout playback.
+import bedrock from './bedrock.wgsl';
 import source from './splash.wgsl';
 import sample from './sample.wgsl';
 import obstacles from './barrier.wgsl';
@@ -38,7 +39,7 @@ function seed(count, scale, center) {
   return { particles, points };
 }
 
-export async function createFluid(device, count = 40000, limit = 8) {
+export async function createFluid(device, count = 40000, limit = 8, atlas) {
   if (!Number.isInteger(count) || count < 1 || count > 250000)
     throw new RangeError('Splash expects 1 to 250000 particles.');
   const side = Math.max(24, 4 * Math.round(14 * Math.cbrt(count / 40000)));
@@ -81,28 +82,51 @@ export async function createFluid(device, count = 40000, limit = 8) {
   }
   let activePlace = 0,
     cacheHits = 0;
-  const uniforms = buffer('score', 96, UNIFORM);
-  const data = new Float32Array(24);
-  const module = device.createShaderModule({ label: 'Splash MLS-MPM', code: obstacles + source });
+  const bankBytes = 4096 * 16;
+  const beds = buffer('Eroding shores', bankBytes * (1 + cacheCapacity), STORAGE | COPY_SRC);
+  const impacts = buffer('Sediment flux', 4096 * 4, STORAGE);
+  const banks = new Map();
+  let bed = 0;
+  const fallback = atlas
+    ? null
+    : device.createTexture({
+        size: [1, 1, 1],
+        format: 'rgba8unorm',
+        usage: GPUTextureUsage.TEXTURE_BINDING,
+      });
+  const colonies = atlas || fallback.createView({ dimension: '2d-array' });
+  const uniforms = buffer('score', 112, UNIFORM);
+  const data = new Float32Array(28);
+  const module = device.createShaderModule({
+    label: 'Splash MLS-MPM',
+    code: obstacles + bedrock + source,
+  });
   const layout = device.createBindGroupLayout({
     label: 'Splash buffers',
-    entries: [uniforms, particles, cells, positions].map((_, binding) => ({
-      binding,
-      visibility: GPUShaderStage.COMPUTE,
-      buffer: { type: binding ? 'storage' : 'uniform' },
-    })),
+    entries: [
+      ...[uniforms, particles, cells, positions, beds, impacts].map((_, i) => ({
+        binding: [0, 1, 2, 3, 5, 6][i],
+        visibility: GPUShaderStage.COMPUTE,
+        buffer: { type: i ? 'storage' : 'uniform' },
+      })),
+      { binding: 7, visibility: GPUShaderStage.COMPUTE, texture: { viewDimension: '2d-array' } },
+    ],
   });
   const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
   const group = device.createBindGroup({
     layout,
-    entries: [uniforms, particles, cells, positions].map((buffer, binding) => ({
-      binding,
-      resource: { buffer },
-    })),
+    entries: [
+      ...[uniforms, particles, cells, positions, beds, impacts].map((buffer, i) => ({
+        binding: [0, 1, 2, 3, 5, 6][i],
+        resource: { buffer },
+      })),
+      { binding: 7, resource: colonies },
+    ],
   });
   function destroy() {
     release();
-    for (const b of [uniforms, particles, cells, positions]) b.destroy();
+    fallback?.destroy();
+    for (const b of [uniforms, particles, cells, positions, beds, impacts]) b.destroy();
   }
   const [save, swap, ...stages] = await Promise.all([
     ...[false, true].map((restore) =>
@@ -112,7 +136,7 @@ export async function createFluid(device, count = 40000, limit = 8) {
         compute: { module, entryPoint: 'exchange', constants: { RESTORE: restore ? 1 : 0 } },
       }),
     ),
-    ...['p2g', 'pressure', 'advect', 'g2p'].map((entryPoint) =>
+    ...['p2g', 'pressure', 'advect', 'g2p', 'erode'].map((entryPoint) =>
       device.createComputePipelineAsync({
         label: 'Splash ' + entryPoint,
         layout: pipelineLayout,
@@ -130,7 +154,8 @@ export async function createFluid(device, count = 40000, limit = 8) {
     pitchY,
     advanced = false;
   function reset() {
-    activePlace = cacheHits = 0;
+    activePlace = cacheHits = bed = 0;
+    banks.clear();
     release();
     pitchPhase = 0;
     pitchX = 1;
@@ -174,7 +199,24 @@ export async function createFluid(device, count = 40000, limit = 8) {
     return !!incoming;
   }
   function step(encoder, frame) {
-    const restored = visit(encoder, frame.idle ? 0 : frame.place?.id || 0);
+    const id = frame.idle ? 0 : frame.place?.id || 0;
+    const restored = visit(encoder, id);
+    const enabled = !!(frame.landscape && id);
+    if (enabled) {
+      if (banks.has(id)) {
+        bed = banks.get(id);
+        banks.delete(id);
+      } else {
+        if (banks.size <= cacheCapacity) bed = banks.size;
+        else {
+          const first = banks.keys().next().value;
+          bed = banks.get(first);
+          banks.delete(first);
+        }
+        encoder.clearBuffer(beds, bed * bankBytes, bankBytes);
+      }
+      banks.set(id, bed);
+    }
     if (!(frame.dt > 0)) {
       if (restored) encoder.clearBuffer(cells);
       return;
@@ -224,14 +266,16 @@ export async function createFluid(device, count = 40000, limit = 8) {
     data[21] = Math.sin(pitchPhase);
     data[22] = Math.cos(1.53 * t + pitchPhase);
     data[23] = Math.sin(1.53 * t + pitchPhase);
+    data.set([bed, frame.colony ?? -1, frame.collapse ?? -1, enabled ? 1 : 0], 24);
     device.queue.writeBuffer(uniforms, 0, data);
     for (let substep = 0; substep < substeps; substep++) {
       encoder.clearBuffer(cells);
       const pass = encoder.beginComputePass({ label: 'Splash free surface' });
       pass.setBindGroup(0, group);
       for (let i = 0; i < stages.length; i++) {
+        if (i === 4 && !enabled) break;
         pass.setPipeline(stages[i]);
-        pass.dispatchWorkgroups(Math.ceil((i === 2 ? side ** 3 : count) / 64));
+        pass.dispatchWorkgroups(Math.ceil((i === 4 ? 4096 : i === 2 ? side ** 3 : count) / 64));
       }
       pass.end();
     }
@@ -239,6 +283,14 @@ export async function createFluid(device, count = 40000, limit = 8) {
   return {
     count,
     cacheCapacity,
+    beds,
+    bedrock,
+    get bed() {
+      return bed;
+    },
+    get bedBytes() {
+      return beds.size + impacts.size;
+    },
     get cacheBytes() {
       return sleeping.size * bytes;
     },

@@ -19,11 +19,27 @@ function hash(x) {
 }
 function createSite(id, form, drop = false) {
   const seed = form.seed;
-  const kind = drop ? 1 : Math.floor(hash(Math.floor(seed * 16777216)) * 4);
+  // The four coarse landmarks remain useful for navigation. The actual
+  // landscape interpolates independently along four continuous axes.
+  const key = hash(Math.floor(seed * 16777216));
+  const openness = form.openness ?? 0.6,
+    complexity = form.complexity ?? 0.55;
+  const kind = Math.floor(
+    4 * ((key + 0.31 * openness + 0.24 * complexity + (drop ? 0.11 : 0)) % 1),
+  );
+  const climate = new Float32Array([
+    1 - openness,
+    complexity,
+    0.3 + 0.4 * openness,
+    0.25 + 0.45 * (form.hue ?? seed),
+  ]);
+  const births = new Float32Array(16).fill(-1);
   return {
     id,
     seed,
     kind,
+    climate,
+    births,
     visits: 0,
     growth: 0,
     scar: 0,
@@ -47,6 +63,18 @@ function carve(site, f) {
   if (dt === 0) return;
   const k = Math.min(15, Math.floor(clamp(phase) * 16)),
     n = site.notes;
+  if (site.births[k] < 0) site.births[k] = t;
+  // Integrate evidence on the analyzer clock. Quiet passages keep their
+  // contours. A returning motif inherits the same strata and growth tips.
+  const c = site.climate;
+  const rate = -Math.expm1(-dt * (site.visits > 1 ? 0.5 : 1.4));
+  const drive = (i, v) => {
+    c[i] += rate * (clamp(v) - c[i]);
+  };
+  drive(0, (bass - 0.25) * 1.65);
+  drive(1, (f.hat || 0) * 6 + fracture * 3 + 0.06 * Math.abs(interval));
+  drive(2, (sustain - 0.18) * 1.65 + 0.12 * lead);
+  drive(3, (harmony - 0.27) * 1.7 + 0.11 * lead);
   const height = melody >= 0 ? Math.tanh((melody - 65) / 15 + 0.045 * interval) : (top - 5.5) / 6;
   // A snare hits one load-bearing rib. Subsequent hits deepen the same crack.
   if (fracture > 0.19 && t - site.lastSnap > 0.105) {
@@ -72,7 +100,19 @@ function dominant(chroma, offset = 0) {
 }
 function snapshot(site, t) {
   const { id, seed, kind, growth, scar, first, visits, notes } = site;
-  return { id, seed, kind, growth, scar, first, visits, t, notes: notes.slice() };
+  return {
+    id,
+    seed,
+    kind,
+    growth,
+    scar,
+    first,
+    visits,
+    t,
+    notes: notes.slice(),
+    climate: site.climate.slice(),
+    births: site.births.slice(),
+  };
 }
 function plan(map) {
   const bars = map.motifs || [],
@@ -124,6 +164,7 @@ function plan(map) {
         t,
         phase: (t - v.t) / length,
         bass: map.sub?.[i] ?? map.bass[i],
+        hat: map.hat?.[i],
         fracture: map.fracture?.[attack] ?? map.snare[i],
         melody: map.melody?.[note] ?? -1,
         lead: map.lead?.[note] ?? map.mid[i],
@@ -243,7 +284,7 @@ export class World {
     // Keep an untouched copy in the archive until the opening bar verifies
     // a quick match. This also keeps a mistaken preview from damaging it.
     const site = old
-      ? { ...old, notes: old.notes.slice() }
+      ? snapshot(old, old.first)
       : createSite(++this.serial, signature || form, drop);
     this.active = arrive(site, t);
     this.pending = { drop, signature, old, edits: [], previewed: false };
@@ -255,7 +296,7 @@ export class World {
     // Move provisional edits to the recognized place. Copy it first so
     // an ambiguous opening can be revised without mutating the archive.
     const site = known
-      ? { ...known, notes: known.notes.slice() }
+      ? snapshot(known, known.first)
       : createSite(++this.serial, signature || form, drop);
     this.active = arrive(site, this.active.first);
     this.pending.old = known;
@@ -329,6 +370,7 @@ export class World {
         t: sample.t,
         phase: beats / 16,
         bass: sample.sub ?? sample.bass,
+        hat: sample.hat,
         fracture: attack.fracture ?? sample.snare,
         melody: note.melody ?? -1,
         lead: note.lead ?? sample.mid,

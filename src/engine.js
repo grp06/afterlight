@@ -15,9 +15,12 @@ import { Flight } from './flight.js';
 import { World } from './world.js';
 import { Stage, names, words } from './stage.js';
 import { createGrowth } from './growth/index.js';
+import atmosphere from './shaders/atmosphere.wgsl';
+import shores from './shaders/basin.wgsl';
+import forge from './shaders/forge.wgsl';
 import land from './shaders/land.wgsl';
 
-const levels = { auto: 0, light: 390000, high: 4000000, ultra: 10000000 };
+const levels = { auto: 0, light: 390000, high: 4000000, cinematic: 5200000, ultra: 10000000 };
 const format = 'rgba16float';
 const asBuffer = (buffer) => ({ buffer });
 const entries = (...resources) => resources.map((resource, binding) => ({ resource, binding }));
@@ -131,14 +134,14 @@ export async function createEngine(canvas, stats, report) {
   const segments = U.storage(device, 4 * 128 * 384 * 4 * 4);
   const indirect = U.storage(device, 64, GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_SRC);
   const tier = memoryTier(navigator);
-  const [sim, growth] = await Promise.all([
-    createFluid(device, 40000, tier.water),
-    createGrowth(device, tier.tiles),
-  ]);
+  const growth = await createGrowth(device, tier.tiles);
+  const sim = await createFluid(device, 40000, tier.water, growth.view);
   const world = new World(),
     stage = new Stage();
   const mercury = await createMercury(device, sim);
   const module = (text, name) => makeShader(device, text, name, report);
+  const basin = module(score + HASH + sim.bedrock + shores, 'Sediment');
+  const foundry = module(score + HASH + forge, 'Music construction');
   const glint = module(score + HASH + glints, 'Charged dust');
   const terrain = module(score + HASH + land, 'Lithosphere');
   const render = (label, m, vs, fs, topology = 'triangle-list', blend, depthWrite = false) =>
@@ -146,10 +149,21 @@ export async function createEngine(canvas, stats, report) {
       label,
       layout: 'auto',
       vertex: { module: m, entryPoint: vs },
-      fragment: { module: m, entryPoint: fs, targets: [{ format, blend }] },
+      fragment: {
+        module: m,
+        entryPoint: fs,
+        targets: [
+          {
+            format,
+            blend: blend
+              ? { ...blend, alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' } }
+              : undefined,
+          },
+        ],
+      },
       primitive: { topology },
       depthStencil:
-        m === glint || m === terrain || label === 'Deep field'
+        m === glint || m === basin || m === foundry || m === terrain || label === 'Deep field'
           ? {
               format: 'depth32float',
               depthWriteEnabled: depthWrite,
@@ -157,32 +171,67 @@ export async function createEngine(canvas, stats, report) {
             }
           : undefined,
     });
-  const [field, stars, silk, motes, gas, glass, geode, compact, floor, forest, mineral, aurora] =
-    await Promise.all([
-      device.createComputePipelineAsync({
-        label: 'Ensamble • currents',
-        layout: 'auto',
-        compute: {
-          module: module(score + sim.sampler + current, 'Current lattice'),
-          entryPoint: 'flow',
-        },
-      }),
-      render('Tracers', glint, 'stars', 'point', 'point-list', BLEND_ADD),
-      render('Threads', glint, 'silk', 'gloss', 'triangle-strip', BLEND_ADD),
-      render('Suspended dust', glint, 'motes', 'sparkle', 'triangle-strip', BLEND_ADD),
-      render('Deep field', module(score + FS_VERT + sky, 'Nebula'), 'vs', 'fs'),
-      render('Reflection', module(score + FS_VERT + composite, 'Event horizon'), 'vs', 'fs'),
-      render('Mandelbox', module(score + FS_VERT + sim.obstacles + vault, 'Vault'), 'vs', 'fs'),
-      device.createComputePipelineAsync({
-        label: 'Visibility',
-        layout: 'auto',
-        compute: { module: module(score + visibility, 'Cull and compact'), entryPoint: 'compact' },
-      }),
-      render('Melodic terrain', terrain, 'bed', 'stone', 'triangle-strip', undefined, true),
-      render('Arches and spires', terrain, 'spine', 'stone', 'triangle-strip', undefined, true),
-      render('Frozen spray', terrain, 'crystal', 'stone', 'triangle-strip', undefined, true),
-      render('Voice membrane', glint, 'veil', 'velvet', 'triangle-strip', BLEND_ADD),
-    ]);
+  const [
+    field,
+    stars,
+    silk,
+    motes,
+    gas,
+    glass,
+    geode,
+    compact,
+    floor,
+    forest,
+    mineral,
+    aurora,
+    arch,
+    iris,
+    choir,
+    shatter,
+    shoal,
+    salt,
+    fall,
+    islands,
+    scatter,
+  ] = await Promise.all([
+    device.createComputePipelineAsync({
+      label: 'Ensamble • currents',
+      layout: 'auto',
+      compute: {
+        module: module(score + sim.sampler + current, 'Current lattice'),
+        entryPoint: 'flow',
+      },
+    }),
+    render('Tracers', glint, 'stars', 'point', 'point-list', BLEND_ADD),
+    render('Threads', glint, 'silk', 'gloss', 'triangle-strip', BLEND_ADD),
+    render('Suspended dust', glint, 'motes', 'sparkle', 'triangle-strip', BLEND_ADD),
+    render('Deep field', module(score + FS_VERT + sky, 'Nebula'), 'vs', 'fs'),
+    render('Reflection', module(score + FS_VERT + composite, 'Event horizon'), 'vs', 'fs'),
+    render('Mandelbox', module(score + FS_VERT + sim.obstacles + vault, 'Vault'), 'vs', 'fs'),
+    device.createComputePipelineAsync({
+      label: 'Visibility',
+      layout: 'auto',
+      compute: { module: module(score + visibility, 'Cull and compact'), entryPoint: 'compact' },
+    }),
+    render('Melodic terrain', terrain, 'bed', 'stone', 'triangle-strip', undefined, true),
+    render('Arches and spires', terrain, 'spine', 'stone', 'triangle-strip', undefined, true),
+    render('Frozen spray', terrain, 'crystal', 'stone', 'triangle-strip', undefined, true),
+    render('Voice membrane', glint, 'veil', 'velvet', 'triangle-strip', BLEND_ADD),
+    render('Melodic ribs', foundry, 'arch', 'alloy', 'triangle-strip', undefined, true),
+    render('Harmonic iris', foundry, 'iris', 'alloy', 'triangle-strip', undefined, true),
+    render('Harmonic fabric', foundry, 'choir', 'film', 'triangle-strip', BLEND_ADD),
+    render('Splinters', foundry, 'shatter', 'alloy', 'triangle-strip', undefined, true),
+    render('Waterline', basin, 'shoal', 'slate', 'triangle-strip', undefined, true),
+    render('Salt crystals', basin, 'salt', 'slate', 'triangle-strip', undefined, true),
+    render('Broken spire', basin, 'fall', 'slate', 'triangle-strip', undefined, true),
+    render('Floating shelves', terrain, 'island', 'stone', 'triangle-strip', undefined, true),
+    render(
+      'Light transport',
+      module(score + FS_VERT + atmosphere, 'Light transport'),
+      'vs',
+      'scatter',
+    ),
+  ]);
   const noise = device.createTexture({
     size: [256, 256],
     format: 'r8unorm',
@@ -201,10 +250,17 @@ export async function createEngine(canvas, stats, report) {
     addressModeV: 'repeat',
   });
   const ub = asBuffer(uniforms);
+  const shoalBG = group(device, shoal, ub, asBuffer(sim.beds));
+  const saltBG = group(device, salt, ub, asBuffer(sim.beds));
+  const fallBG = group(device, fall, ub);
+  const [archBG, irisBG, choirBG, chipBG] = [arch, iris, choir, shatter].map((p) =>
+    group(device, p, ub),
+  );
   const chamberBG = group(device, geode, ub, growth.view, repeat);
   const [bedBG, spineBG, mineralBG] = [floor, forest, mineral].map((p) =>
     group(device, p, ub, growth.view, repeat),
   );
+  const islandBG = group(device, islands, ub, growth.view, repeat);
   const skyBG = group(device, gas, ub, noise.createView(), repeat);
   const fieldBG = group(
     device,
@@ -236,7 +292,10 @@ export async function createEngine(canvas, stats, report) {
     rock,
     rockView,
     opaque,
-    opaqueView;
+    opaqueView,
+    shafts,
+    shaftView,
+    scatterBG;
   const uniformData = new Float32Array(words);
   let chamber = 0,
     tone = 0,
@@ -244,9 +303,16 @@ export async function createEngine(canvas, stats, report) {
   const opts = { quality: 'auto', fps: 0, intensity: 1, bloom: 0.64 };
   const governor = new Budget();
   let fluidClock = new FluidClock();
+  let previousScale = 0;
   function resize() {
     const area = innerWidth * innerHeight;
-    const target = { light: 950000, auto: 2240000, high: 3150000, ultra: 4200000 }[opts.quality];
+    const target = {
+      light: 950000,
+      auto: 2240000,
+      high: 3150000,
+      cinematic: 3150000,
+      ultra: 4200000,
+    }[opts.quality];
     const zoom =
       Math.min(
         devicePixelRatio,
@@ -255,7 +321,14 @@ export async function createEngine(canvas, stats, report) {
       ) * (opts.quality === 'auto' ? governor.scale : 1);
     const w = Math.max(4, Math.floor(innerWidth * zoom)),
       h = Math.max(4, Math.floor(innerHeight * zoom));
-    if (post && w === canvas.width && h === canvas.height) return;
+    const scatterScale =
+      opts.quality === 'cinematic' || opts.quality === 'ultra'
+        ? 0.5
+        : opts.quality === 'light'
+          ? 0.04
+          : 0.295;
+    if (post && w === canvas.width && h === canvas.height && scatterScale === previousScale) return;
+    previousScale = scatterScale;
     canvas.width = w;
     canvas.height = h;
     post?.destroy();
@@ -285,7 +358,26 @@ export async function createEngine(canvas, stats, report) {
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
     });
     opaqueView = opaque.createView();
-    bg = group(device, glass, ub, view, mercury.view, post.sampler, rockView, opaqueView);
+    shafts?.destroy();
+    shafts = device.createTexture({
+      label: 'Atmosphere',
+      size: [Math.ceil(w * scatterScale), Math.ceil(h * scatterScale)],
+      format,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    shaftView = shafts.createView();
+    scatterBG = group(device, scatter, ub, opaqueView, mercury.view, post.sampler);
+    bg = group(
+      device,
+      glass,
+      ub,
+      view,
+      mercury.view,
+      post.sampler,
+      rockView,
+      opaqueView,
+      shaftView,
+    );
     stats.width = w;
     stats.height = h;
   }
@@ -379,7 +471,27 @@ export async function createEngine(canvas, stats, report) {
     const enc = timer?.wrap(raw, post) || raw;
     timer?.mark(0);
     const advance = dt * (idle ? 0.4 : active);
-    const event = { ...f, dt: advance, time: data[2], hit: data[4], kick: data[5], place, idle };
+    let collapse = -1;
+    for (let j = 0; j < s.strokes.length; j += 16) {
+      const age = s.strokes[j + 3];
+      if (age > 0.78) break;
+      if (s.strokes[j + 8] > 0.19) {
+        collapse = age;
+        break;
+      }
+    }
+    const event = {
+      ...f,
+      landscape: !idle,
+      colony: growth.layer(place.id),
+      collapse,
+      dt: advance,
+      time: data[2],
+      hit: data[4],
+      kick: data[5],
+      place,
+      idle,
+    };
     // Only coalesce quiet, distant steps at high refresh. The audio clock,
     // terrain and hit response continue sampling every presented frame.
     const distant = glassWeight <= 0.001 || s.heroZ > 17;
@@ -396,10 +508,23 @@ export async function createEngine(canvas, stats, report) {
     if (simDt !== null) sim.step(enc, { ...event, dt: simDt });
     const layer = growth.step(enc, event, place, advance, sim);
     stage.pack(data, s, f, place, layer, regions, growth, dt, idle);
+    data[783] = collapse;
+    data[694] = sim.bed;
     data[692] = canvas.height;
+    data[695] =
+      opts.quality === 'cinematic' || opts.quality === 'ultra'
+        ? 2
+        : opts.quality === 'light'
+          ? 0
+          : 1;
     data[693] = opts.quality === 'ultra' ? 1 : 0;
     Object.assign(stats, {
-      cacheBytes: sim.cacheBytes + growth.cacheBytes,
+      strokes: data[781],
+      iris: data[782] >= 0,
+      lift: s.lift,
+      cacheBytes: sim.cacheBytes + growth.cacheBytes + sim.bedBytes,
+      bed: sim.bed,
+      collapse,
       simStepped: simDt !== null,
       t: f.t,
       hit: data[4],
@@ -417,7 +542,14 @@ export async function createEngine(canvas, stats, report) {
       restored: sim.cacheHits,
       place: place.id,
       kind: place.kind,
-      landmark: names[place.kind],
+      landmark:
+        data[1298] > 0.62
+          ? 'Hanging gardens'
+          : data[1297] > 0.7
+            ? 'Organ cliffs'
+            : data[1296] > 0.62
+              ? 'Mirror sea'
+              : names[place.kind],
       visits: place.visits,
       scar: place.scar,
       growth: place.growth,
@@ -448,7 +580,19 @@ export async function createEngine(canvas, stats, report) {
     if (!idle) {
       draw(light, floor, bedBG, 386, 256);
       draw(light, forest, spineBG, 98, 4 * 112 * 7);
-      if (glassWeight > 0.015) draw(light, mineral, mineralBG, 14, 96 * 96);
+      if (data[1298] + data[1297] > 0.04) draw(light, islands, islandBG, 34, 4 * 12 * 24);
+      if (glassWeight > 0.015) {
+        draw(light, shoal, shoalBG, 128, 63);
+        draw(light, salt, saltBG, 12, 4096);
+        if (collapse >= 0 && collapse < 0.56) draw(light, fall, fallBG, 10, 84);
+        draw(light, mineral, mineralBG, 14, 96 * 96);
+      }
+      if (data[781]) {
+        draw(light, arch, archBG, 90, 48 * data[781]);
+        if (data[782] >= 0) draw(light, iris, irisBG, 94, 36 * 2 * 6);
+        draw(light, shatter, chipBG, 8, 256 * data[781]);
+        if (data[781] > 1) draw(light, choir, choirBG, 74, 24 * (data[781] - 1));
+      }
     }
     if (!idle) draw(light, aurora, veilBG, 384, 64);
     draw(light, silk, streamBG, 768, 512);
@@ -458,6 +602,11 @@ export async function createEngine(canvas, stats, report) {
     for (let i = 0; i < 4; i++) light.drawIndirect(indirect, i * 16);
     draw(light, motes, motesBG, 4, dust);
     light.end();
+    if (!idle && data[695] > 0.5) {
+      const atmospherePass = pass(enc, shaftView);
+      draw(atmospherePass, scatter, scatterBG);
+      atmospherePass.end();
+    }
     const optical = pass(enc, post.hdrView);
     draw(optical, glass, bg);
     optical.end();

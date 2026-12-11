@@ -22,6 +22,7 @@ fn traceCell(j:u32,x:f32)->vec4f{
 }
 fn terrain(x:f32,z:f32,index:u32,layer:f32)->vec4f{
   let site=u.regions[index];
+  let climate=u.climates[index];
   let a=site.x*TAU;
   let d=z-u.gates[index].origin.z;
   let b=.018*(d+x);
@@ -48,6 +49,11 @@ fn terrain(x:f32,z:f32,index:u32,layer:f32)->vec4f{
   let river=exp(-.26*sq(x-1.8*ridge-2.7*v.x));
   y-=river*(1.4*v.y+.65*u.voices.x);
   y+=(.09+.21*foot)*(life.r*.42+life.g*.67+life.a*.64)+v.w*.72;
+  // From chiseled steps to suspended shelves to sheer basalt cliffs.
+  let blocks=floor(y*1.55)/1.55;
+  y=mix(y,blocks,foot*climate.y*.73);
+  y+=foot*(climate.x*3.6*ridge+climate.w*2.5*sand+climate.z*1.4*sin(d*.23));
+  y-=river*climate.x*(1.2+1.1*life.a);
   return vec4f(y,life.r,river,.5+.5*sand);
 }
 @vertex fn bed(@builtin(vertex_index) v:u32,@builtin(instance_index) strip:u32)->LandVertex {
@@ -61,15 +67,25 @@ fn terrain(x:f32,z:f32,index:u32,layer:f32)->vec4f{
   let b=u.gates[k+1u].origin.xyz;
   let path=mix(a.xy,b.xy,t);
   let shape=mix(terrain(x,z,k,u.layers[k]),terrain(x,z,k+1u,u.layers[k+1u]),blend);
-  let height=shape.x+shock(z)*.31;
+  let tide=sat(u.biome.x+.84*u.biome.z);
+  let water=smoothstep(.18,.71,tide);
+  let worldZ=z+u.eye.x;
+  let bedY=shape.x-4.6*water-3.*u.biome.z+shock(z)*.37;
+  let ripple=sin(3.9*worldZ+.4*x+.06*sin(x*9.)+u.clock.z)*.022+sin(7.*x-worldZ)*.014;
+  let sea=-3.95+1.4*water+.32*shock(z)+ripple;
+  let mask=smoothstep(-.5,.5,sea-bedY)*water;
+  let height=mix(bedY,sea,mask);
   let plane=rot(path,-u.eye.w);
   let ground=height+plane.y;
   let span=abs(x+plane.x);
   let bank=1.-smoothstep(1.3,4.2,span);
   let depression=bank*(1.-smoothstep(1.8,7.8,z))*max(0.,ground+1.85);
-  let p=vec3f(rot(vec2f(x,height-depression),u.eye.w)+path,z);
+  // Keep the sea level across the route even through a sharp dive.
+  let seaY=min(-.92,sea-.81*(u.camera.y+1.18));
+  let finalY=mix(bedY-depression,seaY-plane.y,mask);
+  let p=vec3f(rot(vec2f(x,finalY),u.eye.w)+path,z);
   let uv=vec2f(x,z+u.eye.x)/22.;
-  return facet(p,vec4f(.08+.4*shape.w,.04*shape.z+.11*shape.y,.2,0.),vec4f(uv,u.visit.y,0.));
+  return facet(p,vec4f(.08+.4*shape.w,.04*shape.z+.11*shape.y,mask,0.),vec4f(uv,u.visit.y,0.));
 }
 
 // The primary branch and its subsidiary flutes are generated from ordered notes.
@@ -148,19 +164,40 @@ fn terrain(x:f32,z:f32,index:u32,layer:f32)->vec4f{
   }
   // Unheard phrases are scaffolds. As each pitched subdivision fills in,
   // the corresponding ribs physically extend from the substrate.
+  let cell=(row+select(0u,2u,side>0.))%16u;
+  let first=u.born[k*4u+cell/4u][cell%4u];
+  let age=u.clock.x-first;
+  let lift=select(0.,smoothstep(-.01,.52,age),first>=0.);
+  let profile=u.climates[k];
   let sprout=smoothstep(.0,.8,.19*site.w+.6*sound.w+.26*vein.g+.12*sound.y);
-  let open=select(.43,.63,primary);
-  let morph=mix(open,1.,sprout);
+  let baseHeight=select(.018,.095,primary)+.13*site.w;
+  let morph=mix(baseHeight,1.,max(sprout,.76*lift));
+  // A continuous profile changes the topology of the route. Sustained
+  // voices suspend the tips, clattering rhythms form toothed terraces.
+  let hover=profile.z*profile.z;
+  let tooth=profile.y*(.5+.5*cos(rank*PI*13.));
+  x+=t*(profile.x*1.8+1.7*tooth-1.65*profile.w)+2.2*hover*arc*sin(phi+rank*4.);
+  y+=hover*(3.3+1.4*sin(rank*TAU+phi))+.9*tooth*t;
+  z+=2.6*profile.w*arc*sin(phi+rank*5.);
+  rad*=.55+.57*morph+.2*tooth;
+  if(site.y==3.){x*=1.+.55*(1.-morph);y*=1.+.55*(1.-morph);rad*=morph;}
   if(site.y!=3.){
     y=-4.35+(y+4.35)*morph;
     if(site.y==1.){x+=3.4*(1.-morph)*t*t;}
   }
-  rad*=.43+.57*morph;
+  rad*=.21+.79*morph;
   let loose=injury*(1.35+1.3*aux);
   x+=loose*(.96+wave*.45)+.16*wave+.23*arc*u.voices.w*cos(5.*t+phi+u.clock.z);
   y-=loose*(.68+.4*c);
   z+=loose*side*.74;
   rad*=1.+.22*vein.a+.18*grow;
+  // In a suspended passage the entire valley opens into a high horizon.
+  // Dark ridges separate into staccato organ pipes during a percussion run.
+  let openSky=max(u.biome.z,.55*u.biome.x);
+  x+=openSky*(5.+2.7*aux);
+  y+=openSky*(3.2*abs(sin(rank*4.1))+.8);
+  rad*=1.-.84*openSky;
+  rad*=1.+.36*u.biome.y*step(.5,fract(t*12.));
   let tip=vec2f(cos(angle),sin(angle))*rad;
   var pos=vec3f(side*x+tip.x,y,z+tip.y);
   if(site.y==3.){
@@ -185,7 +222,7 @@ fn terrain(x:f32,z:f32,index:u32,layer:f32)->vec4f{
   let p=gate.origin.xyz+vec3f(rot(pos.xy,u.eye.w),pos.z);
   let focus=.5+.5*sin(phi+rank*5.4+side*.7+1.1*aux);
   let chip=scar*(1.-smoothstep(.003,.052,cut));
-  let veinLight=.036+.24*wave+.072*vein.b+.11*vein.a+.52*chip;
+  let veinLight=.024+select(0.,.76*exp(-abs(t-lift)*21.-max(0.,age-.42)*5.),first>=0.)+.24*wave+.072*vein.b+.11*vein.a+.52*chip;
   return facet(p,vec4f(focus,veinLight,select(.45,1.,primary),chip),
     vec4f(vec2f(polar*.16+rank*.85+side*.1,t*.93+.05),layer,1.+aux));
 }
@@ -254,10 +291,56 @@ fn primaryF(on:bool)->f32{return select(0.,1.,on);}
     let inscription=(.39*vines.b+.24*life.a+.24*life.r)*vines.r;
     light+=gold*(.067*edge+.74*mat.w+.1*veinEdge(life)+.095*chisel+inscription)*mat.z;
   }
-  let fog=1.-exp(-.019*max(0.,pos.z-4.));
+  let absorption=1.-.47*u.climate.x+.11*u.climate.z;
+  light*=absorption;
+  let fog=1.-exp(-.021*max(0.,pos.z-4.));
   let haze=mix(u.sun.xyz,u.shade.xyz,sat(.48+.046*pos.x));
   let air=haze*(.023+.050*exp(-.15*abs(pos.y))+.035*u.section.y);
   if(mat.w>.42 || (kind>2.5 && u.rotation.w<.12) || length(pos)<1.26){discard;}
-  return vec4f(mix(light,air,fog),1.);
+  var water=0.;
+  if(kind<.5){
+    water=mat.z;
+    let tide=mix(u.shade.xyz,u.sun.xyz,.12+.24*ray);
+    let gleam=pow(.5+.5*cos(73.*v.coord.y+3.7*sin(18.*v.coord.x)+u.clock.z),15.);
+    light=mix(light,tide*(.012+.04*gleam+.12*ray)+.38*pale*spec,water);
+  }
+  return vec4f(mix(light,air,fog),1.-water);
 }
 fn veinEdge(life:vec4f)->f32{return life.r*life.b+.15*life.a;}
+
+// A harmonic stack of suspended islands. In a percussive passage the
+// same masses articulate into rectilinear monoliths anchored to the floor.
+@vertex fn island(@builtin(vertex_index) v:u32,@builtin(instance_index) id:u32)->LandVertex {
+  let k=id/(12u*24u);
+  let index=(id/24u)%12u;
+  let gate=u.gates[k];
+  let note=u.relief[16u*k+index];
+  let air=u.biome.z;
+  let teeth=u.biome.y;
+  let h=sat(air+teeth);
+  let t=f32(v/2u)/16.;
+  let angle=f32(id%24u+v%2u)*TAU/24.;
+  let seed=u.regions[k].x;
+  var rng=pcg(u32(seed*875318.)+index*173u);
+  let side=select(-1.,1.,index%2u==0u);
+  let distance=8.9+rnd(&rng)*13.;
+  let altitude=3.7+rnd(&rng)*8.8+2.6*note.x;
+  let volume=(.72+2.75*rnd(&rng))*(.46+.63*note.w)*h;
+  let spin=rnd(&rng)*TAU;
+  let cut=sin(3.*angle+spin)+.54*cos(7.*angle-spin);
+  let wall=vec2f(cos(angle),sin(angle));
+  let chisel=wall/max(abs(wall.x),abs(wall.y));
+  let outline=mix(wall*(1.+cut*.15),chisel,teeth);
+  let lift=smoothstep(.11,.78,air);
+  let level=mix(-5.,altitude,lift)+.42*sin(spin+.43*u.clock.z)*lift;
+  let vertical=mix(t*altitude*1.58,(t-.72)*(3.25+2.*volume),lift);
+  let width=mix(.73+.3*floor(t*3.)*.24,pow(max(0.,sin(PI*t)),.55)*(.31+.92*t),lift);
+  let crown=1.-smoothstep(.9,1.,t);
+  let ring=volume*outline*max(.001,width*crown)*(.94+.08*cos(t*47.+spin));
+  let pos=vec3f(side*distance+ring.x,level+vertical,ring.y+(f32(index)/12.-.5)*25.);
+  let p=gate.origin.xyz+vec3f(rot(pos.xy,u.eye.w),pos.z);
+  let ledge=pow(.5+.5*cos(t*44.+cut*.3),17.);
+  let flash=shock(p.z);
+  return facet(p,vec4f(.3+.36*sin(spin),.048+.29*ledge+.26*flash,.55,0.),
+    vec4f(angle/TAU,t,u.layers[k],1.7));
+}

@@ -23,7 +23,9 @@ Open [Afterlight on localhost](http://127.0.0.1:43129). The server watches the s
 
 Drag the scene to steer. Press **F** for fullscreen or **H** to hide or show the controls. Move the pointer to bring back controls that faded automatically. For a file, **Space** toggles playback and the arrow keys seek five seconds. The sliders button opens sync, response, glow, quality and frame rate settings.
 
-For a first flight, select **Play demo** and let the track run continuously. Watch the next structure grow during the build before 30 seconds, then look for the same arches and their fractured crowns when the line comes back around 60 seconds. Turn on the performance meter in Settings to see the place number, visit count, growth and damage. The demo has no hand-authored visual cues.
+For a first flight, select **Play demo**. Watch the ribs rise note by note. At 0:30 the crown splits open as you cross it. At 1:00 the melody brings you back to that site from a different angle, with the old fractures still visible. Turn on the performance meter in Settings to follow place, visits, growth and damage.
+
+For stronger shafts of light and reflections, open **Settings → Quality → Cinematic**. Leave **Frame rate** on **Auto** for a 60 fps target. **Adaptive** is the default and follows the display refresh rate.
 
 ## Timing
 
@@ -37,14 +39,16 @@ The analyzer measures attacks, six register and timbre controls, pitch class, le
 
 | Musical evidence | Visible consequence |
 | --- | --- |
-| Pitch and interval | The sixteen subdivisions of a phrase acquire different elevations and branching contours. |
+| Pitch and interval | New ribs grow from the ground. The lead line sets their height and branching contour. |
 | Harmony | Standing waves change symmetry. The lobes feed living deposits. |
 | Bass | Incisions deepen in the riverbed. Pressure drives the sea and fountains. |
 | Kick | Up to five independent fronts move outward from their positions at the measured attacks. |
 | Snare | A rib cracks, the crown separates and the liquid tears along a narrow seam. |
-| Hat | High-frequency transients scatter light and drive spray on low-density surfaces. |
-| Sustained harmonic voice | A fine translucent membrane follows the history of the pitched line. |
+| Hat | High-frequency transients scatter mineral fragments and drive spray on low-density surfaces. |
+| Sustained harmonic voice | A translucent sheet unfurls between recent notes. |
 | Break or silence | Camera motion eases. During sustained silence the simulation settles and the route stops. |
+
+A rolling history holds up to 32 strikes with their original times and positions in the world. The shader reconstructs their age from the audio clock, so an impact is already the right age after a slow frame. Each place also remembers when each of its sixteen subdivisions first took shape. Bass, percussion, sustain and harmony gradually reshape four underlying landmark families into different combinations of organ cliffs, hanging gardens and mirror seas.
 
 ### Place memory
 
@@ -58,31 +62,32 @@ The large features persist over a song and are reconstructed from the recording 
 
 - **UMBRAL VX** supplies the WebGPU foundations, HDR pipeline and the algorithms behind the new fields. Each active 256 × 256 map integrates 12,288 Physarum agents, a Gray-Scott reaction-diffusion stencil, Chladni standing waves and mineral grains deposited from simulated liquid. The fields change the surface geometry, light and branch growth. The other pages sleep until revisited.
 - **Splash** runs a 40,000-particle MLS-MPM solve in a local volume. Four force fields produce a suspended sea, recirculating curtains, a folded film and jets. Particles collide with the same faceted solids the camera sees. Seven surface passes run inside the projected fluid bounds and stop when the liquid is invisible. Adaptive mode can combine quiet, distant simulation steps at high refresh rates. Near the camera or on an impact, the solver updates immediately. Dormant snapshots include particle positions, affine velocity and surface state. A GPU exchange stores 76 bytes per sleeping particle, down from 96, preserving all physics values and projected positions without readback.
+- **Erosion** couples the two simulations through a 64 × 64 bed under the active fluid. Moving water cuts channels, slower water deposits minerals and the living field changes the bed. The next fluid step collides with that altered surface. Each cached fluid site keeps its own bed. The distant ocean and flying chips use shader animation.
+- **Light** uses scene depth to trace shafts and shadows at reduced resolution. The water reflects visible scenery and focuses light into caustics. Reflections and shafts work in screen space, so details outside the frame can disappear.
 - **Geometry** includes a depth-tested riverbed, split lancets, branching coral, curling ridges and mineral deposits. The ray marcher shares the collision functions with Splash and shades the solids with a Mandelbox orbit trap. A bank of 512 streamlines integrates damped displacement from local density and velocity. A visibility pass groups lit segments into four indirect draws. Nearby streams keep full density. Distant streams use their projected size, brightness and musical accents to choose a density. Each layer fades in at a stable position, with its light normalized to the new density. Millions of tracers ride these curves.
-- **Flight** uses the audio output clock. For files, a monotone cubic path maps integrated movement onto musical arrival times, with continuous velocity at joins. The live planner steers toward forecast downbeats and can hover near a threshold in a breakdown. If an unexpected release is too far away, the pressure wave still starts on the detected attack. The camera does not teleport.
+- **Flight** uses the audio output clock. For files, a monotone cubic path maps integrated movement onto musical arrival times, with continuous velocity at joins. The live planner steers toward forecast downbeats and can hover near a threshold in a breakdown. If an unexpected release is too far away, the pressure wave still starts on the detected attack. The camera tracks new growth, skims the water and widens its view during a build. These changes affect framing without moving the scheduled crossing.
 
-**Auto** follows the display during playback. Choose **30**, **60** or **120 fps** to cap rendering. The opening scene runs at 30 fps. The visual clock continues to sample the audio at each display refresh and skips missed frames.
+**Auto** follows the display during playback, with a 60 fps cap in Cinematic. Choose **30**, **60** or **120 fps** to cap rendering. The opening scene runs at 30 fps. The visual clock continues to sample the audio at each display refresh and skips missed frames.
 
-**Adaptive** uses GPU timings and up to 210 ms of upcoming file or buffered tab events to leave room for kicks and drops. It adjusts the tracer budget up to eight million before changing pixel density. Direct mode only uses current evidence. **Light** uses 390,000 tracers and a lower resolution ceiling. **High** fixes the budget at four million. **10M tracers** keeps full density on every visible segment and can miss refreshes on a slower GPU. The performance readout shows the budget and the number of tracer vertices submitted after culling when timestamp queries are available. Some submitted vertices can still be clipped. Only the Splash particles receive a full pressure solve.
+**Adaptive** uses GPU timings and up to 210 ms of upcoming file or buffered tab events to leave room for kicks and drops. It adjusts the tracer budget up to eight million before changing pixel density. Direct mode only uses current evidence. **Light** uses 390,000 tracers and a lower resolution ceiling. **High** fixes the budget at four million. **Cinematic** uses 5.2 million tracers and 24 lighting steps at half resolution. **10M tracers** keeps full density on every visible segment and can miss refreshes on a slower GPU. The performance readout shows the budget and the number of tracer vertices submitted after culling when timestamp queries are available. Some submitted vertices can still be clipped. Only the Splash particles receive a full pressure solve.
 
 ## Performance check
 
-Three alternating runs per build on the same Mac with Apple Metal 3, hardware WebGPU and Chromium 151 at 1920 × 1080. The table shows medians across runs against commit `4db593f`. Both versions ran on localhost. Hardware, background load and network conditions affect results.
+We compared this version with `195e4c9` on the same Mac using hardware WebGPU, Apple Metal 3 and Chromium 151 at 1920 × 1080. Results are medians of three local runs per version. Adaptive followed a 120 Hz display for the first nine seconds. High and Cinematic replayed 360 frames from 0:29 to 0:35 at fixed score times.
 
 | Measurement | Before | After |
 | --- | ---: | ---: |
-| Adaptive playback over the first nine seconds | 102.8 fps | 120.1 fps |
-| 95th percentile frame interval | 19.3 ms | 9.3 ms |
-| Frames over 20 ms in nine seconds | 41 | 0 |
-| Median GPU time in Adaptive | 7.80 ms | 4.98 ms |
-| Median GPU time in High | 5.83 ms | 4.33 ms |
-| Time to render 360 frames in High | 2.54 s | 1.99 s |
-| Demo click to audio scheduling, local server | 1.77 s | 0.55 s |
-| World cache at the first site, largest tier | 66.8 MiB | 10.7 MiB |
+| Adaptive playback | 120 fps | 120 fps |
+| Adaptive frame interval, 95th percentile | 9.2 ms | 9.1 ms |
+| Adaptive GPU time, median | 5.83 ms | 6.03 ms |
+| Adaptive GPU time, 95th percentile | 7.67 ms | 7.47 ms |
+| High GPU time, median | 3.28 ms | 3.47 ms |
+| Cinematic GPU time, median | n/a | 4.13 ms |
+| Cinematic GPU time, 95th percentile | n/a | 5.77 ms |
 
-High replays the same 360 samples from 29 to 35 seconds with the same four-million tracer budget. Ten 1080p frames captured around 5, 13, 30, 40 and 60 seconds scored 0.9948 to 0.9990 in RGB structural similarity. Changes to distant particles mean the images differ slightly. Cache figures count allocated buffers and textures for remembered sites, excluding other GPU resources.
+The new effects cost about 0.20 ms of median GPU time in Adaptive on this machine. The fixed replays measure GPU work, excluding real-time pacing. Slower devices and longer runs may drop frames.
 
-In a separate real tab capture, both builds matched all 62 attacks with no false hits. Median absolute error went from 3.23 to 1.07 ms and the 95th percentile went from 6.77 to 5.33 ms. These are single complete trials against the browser output clock. Some earlier attempts failed the source audio integrity checks. The test rejects incomplete or drifting input before evaluating visual timing.
+A separate two-tab test in Precise mode matched 62 of 62 attacks on each build, with no extra hits. Median absolute error against the browser output clock was 2.85 ms before and 2.58 ms after. The 95th percentile was 6.58 ms before and 4.12 ms after. These are single trials. The test rejects incomplete or drifting input before evaluating timing.
 
 ## Testing and rendering
 
@@ -98,17 +103,17 @@ npm run test:growth
 npm run test:playback
 npm run test:tab
 npm run test:journey
-npm run test:performance
-npm run film -- evidence/Afterlight.mp4
+CINEMATIC=1 npm run test:performance
+FILM_QUALITY=cinematic npm run film -- evidence/Afterlight.mp4
 ```
 
 Use a Mac with WebGPU or an equivalent hardware-accelerated Chromium installation for the GPU checks. To reuse an existing Playwright installation, set `PW` to its absolute playwright-core module directory. The tab test also requires the dev server and an available audio output clock. It uses a fresh profile, shares a generated test tab, and taps the delayed output through a silent worklet. It measures shader uniform uploads against the output clock at the next animation refresh and checks for false triggers, GPU errors and leaked capture tracks. Set `REPORT` to a JSON path for a saved report.
 
-For a repeatable comparison, run `URL=http://127.0.0.1:43881/ REPORT=results.json SHOTS=frames npm run test:performance` against each build. Create the optional frames directory first. The benchmark measures Adaptive playback and a fixed High replay, then saves ten lossless reference frames when requested. Compare each pair with FFmpeg's SSIM filter in planar RGB.
+For a repeatable comparison, run `URL=http://127.0.0.1:43881/ REPORT=results.json SHOTS=frames npm run test:performance` against each build. Create the optional frames directory first. The benchmark measures Adaptive playback and a fixed High replay, then saves ten lossless reference frames when requested. Set `CINEMATIC=1` to include the same fixed replay in Cinematic.
 
 The journey test plays the first 66 seconds of the included song in a second Chrome tab. It locates the two releases by cross-correlating the captured output waveform, then checks the camera plane, kick, site, scars, fluid restoration and growth. The test knows the reference times. The renderer never receives them.
 
-The offline film export uses the same renderer at fixed time intervals. It requires H.264 WebCodecs, FFmpeg and ffprobe. The defaults are 1920 × 1080, 60 fps and 90 seconds. Override `WIDTH`, `HEIGHT`, `FPS`, `DURATION` or `CRF` to make a shorter test. The exporter verifies the frame count, every video timestamp, audio duration and mux alignment. The original composition can be regenerated with Python, NumPy, SciPy and FFmpeg using `python3 tools/compose.py`.
+The offline film export uses the same renderer at fixed time intervals. It requires H.264 WebCodecs, FFmpeg and ffprobe. The defaults are High quality, 1920 × 1080, 60 fps and 90 seconds. Override `WIDTH`, `HEIGHT`, `FPS`, `DURATION` or `CRF` to make a shorter test. The exporter verifies the frame count, every video timestamp, audio duration and mux alignment. The original composition can be regenerated with Python, NumPy, SciPy and FFmpeg using `python3 tools/compose.py`.
 
 ## Lineage
 

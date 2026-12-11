@@ -3,6 +3,7 @@
 @group(0) @binding(3) var smp:sampler;
 @group(0) @binding(4) var vault:texture_2d<f32>;
 @group(0) @binding(5) var sceneDepth:texture_depth_2d;
+@group(0) @binding(6) var lightField:texture_2d<f32>;
 fn env(d:vec3f,h:f32)->vec3f {
   // Two broad light boxes, grazing strips and a moving warm sun.
   let a=rot(d.xy,u.eye.w+u.clock.w*.18);
@@ -40,7 +41,18 @@ fn sampleScene(uv:vec2f)->vec3f {
   let wave=exp(-sq((radius-.042-u.state.y*.75)*43.))*u.controls.w*.36;
   let offset=-dir*(warp+.004*wave);
   let tc=toUV(q+offset);
-  var light=sampleScene(tc);
+  let hdr=textureSampleLevel(scene,smp,clamp(tc,vec2f(.002),vec2f(.998)),0.);
+  var light=hdr.rgb;
+  let water=1.-hdr.a;
+  if(water>.002){
+    let axis=rot(q,-u.eye.w);
+    let ripple=.005*sin(188.*axis.y+7.*sin(axis.x*29.+u.clock.z))+.003*cos(471.*axis.y+u.clock.z);
+    let reflected=rot(vec2f(axis.x+ripple,-axis.y*.88+.02+ripple*2.2),u.eye.w);
+    let sampleUV=toUV(reflected);
+    let fresnel=exp(-2.4*abs(axis.y));
+    let mirror=(sampleScene(sampleUV)*.56+sampleScene(sampleUV+vec2f(.0,.012))*.22+sampleScene(sampleUV-vec2f(.0,.012))*.22);
+    light+=water*fresnel*mirror*.72;
+  }
   let vaultSize=vec2i(textureDimensions(vault));
   let rock=textureLoad(vault,clamp(vec2i(tc*vec2f(vaultSize)),vec2i(0),vaultSize-1),0);
   let size=vec2i(textureDimensions(sceneDepth));
@@ -58,6 +70,10 @@ fn sampleScene(uv:vec2f)->vec3f {
   let flux=.18*exp(-abs(r-1.)*4.)+edge*.74+exp(-abs(r-1.)*113.)*4.8;
   light+=mix(hue,rim,.52)*flux*arc*dim*(.66+1.94*hit+.34*u.section.x);
   light+=hue*(.24*wave+.038*k)*exp(-radius*3.);
+  if(u.controls.x<.5 && u.budget.w>.5){
+    let scatter=textureSampleLevel(lightField,smp,in.uv,0.);
+    light=light*scatter.a+scatter.rgb;
+  }
   if(tide>.001){
     let sampleN=textureSampleLevel(surface,smp,in.uv,0.);
     let len=length(sampleN.xyz);
@@ -77,6 +93,10 @@ fn sampleScene(uv:vec2f)->vec3f {
       let film=flowTint*(.032+.44*fres+.053*u.rhythm.z+.055*shock(sampleN.w));
       var liquid=mix(through*vec3f(.61,.69,.78),reflection,.55+.4*fres)+film;
       liquid+=hue*(.42+hit*.65)*pow(1.-facing,6.)+(line*1.2+sparkle*2.)*vec3f(1.,.79,.46);
+      // Iridescent thin film, with a narrow moving glint from the sky.
+      let lamp=normalize(vec3f(beacon()*2.,u.eye.y));
+      let thin=.5+.5*cos(vec3f(1.4,1.7,2.1)*(9.*facing+1.8*filmP.y)+vec3f(.1,2.,4.));
+      liquid+=thin*fres*(.14+.22*u.climate.z)+daylight()*pow(sat(dot(d,lamp)),58.)*1.3;
       let cover=mix(1.,smoothstep(.55,1.58,r),dim)*smoothstep(.23,.82,len)*tide;
       light=mix(light,liquid,cover*.986);
       light+=sampleScene(in.uv)*.038*tide;
