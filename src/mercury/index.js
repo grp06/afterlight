@@ -1,3 +1,4 @@
+import { surfaceRect } from '../performance.js';
 import source from './surface.wgsl';
 
 // Splash screen-space fluid rendering, reduced to the geometry pass. The
@@ -148,15 +149,19 @@ export async function createMercury(device, fluid) {
       2.2 * Math.abs(scale) * (stretch ? Math.max(...stretch) : 1) - center[2],
     );
     data[21] = (data[3] * height) / (2 * tan);
+    const rect = surfaceRect(data, width, height);
+    if (!rect) return 0;
     device.queue.writeBuffer(uniforms, 0, data);
     for (const [pipeline, bindings, descriptor] of passes) {
       const pass = encoder.beginRenderPass(descriptor);
+      pass.setScissorRect(...rect);
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, bindings);
       if (pipeline === front) pass.draw(4, fluid.count);
       else pass.draw(3);
       pass.end();
     }
+    return (rect[2] * rect[3]) / (width * height);
   }
   return {
     resize,

@@ -237,3 +237,27 @@ fn g2p(@builtin(global_invocation_id) gid: vec3u) {
   particles[id].p = next;
   positions[id] = vec4f((next - center) / (center - 3.), particles[id].density);
 }
+
+// Keep all 16 physics floats and the three projected coordinates. Redoing
+// the projection on restore can round differently on some GPUs. There is
+// no padding between scalar array elements in storage memory.
+// Each invocation exchanges its own row, including when the cache is full.
+struct Stored { data:array<f32,19> }
+@group(0) @binding(4) var<storage,read_write> archive:array<Stored>;
+override RESTORE: bool = false;
+@compute @workgroup_size(128)
+fn exchange(@builtin(global_invocation_id) g:vec3u){
+ let i=g.x;
+ if(i>=arrayLength(&particles)){return;}
+ let p=particles[i];
+ let q=positions[i];
+ let packed=Stored(array<f32,19>(p.p.x,p.p.y,p.p.z,p.density,p.v.x,p.v.y,p.v.z,
+  p.C[0].x,p.C[0].y,p.C[0].z,p.C[1].x,p.C[1].y,p.C[1].z,p.C[2].x,p.C[2].y,p.C[2].z,q.x,q.y,q.z));
+ if(RESTORE){
+   let h=archive[i].data;
+   particles[i]=Particle(vec3f(h[0],h[1],h[2]),h[3],vec3f(h[4],h[5],h[6]),
+    mat3x3f(h[7],h[8],h[9],h[10],h[11],h[12],h[13],h[14],h[15]));
+   positions[i]=vec4f(h[16],h[17],h[18],h[3]);
+ }
+ archive[i]=packed;
+}

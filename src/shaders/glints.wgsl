@@ -27,9 +27,14 @@ fn visible(v:vec3f)->f32 {
 // A particle's local coordinate runs along a streamline. Density can change
 // without re-seeding existing points, so quality changes don't cause a jump.
 @vertex fn stars(@builtin(vertex_index) i:u32)->Projection{
-  let copies=u32(ceil(u.load.x/196096.));
-  let seg=segments[i/copies];
-  let layer=i%copies;
+  let bin=i>>24u;
+  let local=i&0xffffffu;
+  let copies=u32(ceil(u.load.x*f32(bin+1u)/(4.*196096.)));
+  let packed=segments[bin*196608u+local/copies];
+  let seg=packed&0x3ffffu;
+  let layer=local%copies;
+  let density=f32(packed>>18u)*(1./256.);
+  if(f32(layer)>=density){return Projection(vec4f(2.,2.,2.,1.),vec3f(0.),vec2f(0.));}
   let knot=seg%384u;
   let lane=(seg/384u)%128u;
   let src=pcg((layer+3u)*114109u+(lane+7u)*33463u);
@@ -45,11 +50,11 @@ fn visible(v:vec3f)->f32 {
   let hue=mix(a.col.xyz,b.col.xyz,fract(s));
   let w=.5+6.*r3*r3*r3;
   let p=pos.xyz+c*(pos.w*w+.003);
-  let density=u.load.x/196096.;
+
   let frac=(f32(knot)+fract(s))/383.;
   let tail=smoothstep(0.,.035,min(frac,1.-frac));
   let correction=clamp(density-f32(layer),0.,1.);
-  let power=(.028+.274*r3*r3+1.08*pow(r3,28.))*1e6/u.load.x;
+  let power=(.028+.274*r3*r3+1.08*pow(r3,28.))* (1e6/196096.) / density;
   let amount=power*visible(p)*tail*clamp(p.z*.068,.4,1.45)*correction;
   return Projection(project(p),hue*amount,vec2f(0.));
 }

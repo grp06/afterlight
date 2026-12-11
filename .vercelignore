@@ -3,3 +3,4 @@ evidence/
 dist/
 tests/
 *.log
+web/

@@ -10,7 +10,7 @@ struct Score {
   place:vec4f, visit:vec4f, voices:vec4f, song:vec4f,
   notes:array<vec4f,16>, regions:array<vec4f,4>, layers:vec4f,
   waves:array<vec4f,5>, camera:vec4f,
-  relief:array<vec4f,64>, sun:vec4f, shade:vec4f, stretch:vec4f,
+  relief:array<vec4f,64>, sun:vec4f, shade:vec4f, stretch:vec4f, budget:vec4f,
 }
 @group(0) @binding(0) var<uniform> u:Score;
 const PI=3.14159265359;

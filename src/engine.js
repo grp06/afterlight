@@ -1,5 +1,6 @@
 import { initWebGPU, makeShader, U, BLEND_ADD } from '../js/gpu.js';
-import { HASH, FS_VERT, Governor } from '../js/util.js';
+import { HASH, FS_VERT } from '../js/util.js';
+import { Budget, FluidClock, memoryTier, upcomingImpact } from './performance.js';
 import { Post } from '../js/post.js';
 import { createFluid } from './fluid/index.js';
 import { createMercury } from './mercury/index.js';
@@ -30,13 +31,13 @@ const group = (device, pipeline, ...resources) =>
 // never synchronously waits for the GPU or copies any particle positions.
 function profiler(device, stats) {
   if (!device.features.has('timestamp-query')) return null;
-  const querySet = device.createQuerySet({ type: 'timestamp', count: 6 });
+  const querySet = device.createQuerySet({ type: 'timestamp', count: 2 });
   const resolve = device.createBuffer({
     size: 256,
     usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
   });
   const staging = device.createBuffer({
-    size: 56,
+    size: 80,
     usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
   });
   let pending = false,
@@ -56,7 +57,7 @@ function profiler(device, stats) {
       post.rpass = (e, d) =>
         e.beginRenderPass(
           d.colorAttachments[0].view === this.out
-            ? { ...d, timestampWrites: { querySet, endOfPassWriteIndex: 5 } }
+            ? { ...d, timestampWrites: { querySet, endOfPassWriteIndex: 1 } }
             : d,
         );
       return {
@@ -76,9 +77,9 @@ function profiler(device, stats) {
     },
     finish(enc, indirect) {
       if (!active) return;
-      enc.resolveQuerySet(querySet, 0, 6, resolve, 0);
-      enc.copyBufferToBuffer(resolve, 0, staging, 0, 48);
-      enc.copyBufferToBuffer(indirect, 0, staging, 48, 4);
+      enc.resolveQuerySet(querySet, 0, 2, resolve, 0);
+      enc.copyBufferToBuffer(resolve, 0, staging, 0, 16);
+      enc.copyBufferToBuffer(indirect, 0, staging, 16, 64);
     },
     read() {
       if (!active) return;
@@ -87,14 +88,10 @@ function profiler(device, stats) {
         .mapAsync(GPUMapMode.READ)
         .then(() => {
           const bytes = staging.getMappedRange();
-          const t = new BigUint64Array(bytes, 0, 6);
-          stats.drawn = new Uint32Array(bytes, 48, 1)[0];
-
-          const begin = t
-            .slice(0, 5)
-            .filter((v) => v > 0n)
-            .reduce((a, b) => (a < b ? a : b), t[5]);
-          const ms = Number(t[5] - begin) * 1e-6;
+          const t = new BigUint64Array(bytes, 0, 2);
+          const commands = new Uint32Array(bytes, 16, 16);
+          stats.drawn = commands[0] + commands[4] + commands[8] + commands[12];
+          const ms = Number(t[1] - t[0]) * 1e-6;
           if (ms > 0 && ms < 500) {
             stats.ms = ms;
             stats.gpuMs = stats.gpuMs ? stats.gpuMs * 0.79 + ms * 0.21 : ms;
@@ -131,9 +128,13 @@ export async function createEngine(canvas, stats, report) {
   });
   const nodes = U.storage(device, 4 * 128 * 384 * 32);
   const history = U.storage(device, 4 * 128 * 384 * 32);
-  const segments = U.storage(device, 4 * 128 * 384 * 4);
-  const indirect = U.storage(device, 16, GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_SRC);
-  const [sim, growth] = await Promise.all([createFluid(device, 40000), createGrowth(device)]);
+  const segments = U.storage(device, 4 * 128 * 384 * 4 * 4);
+  const indirect = U.storage(device, 64, GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_SRC);
+  const tier = memoryTier(navigator);
+  const [sim, growth] = await Promise.all([
+    createFluid(device, 40000, tier.water),
+    createGrowth(device, tier.tiles),
+  ]);
   const world = new World(),
     stage = new Stage();
   const mercury = await createMercury(device, sim);
@@ -240,20 +241,9 @@ export async function createEngine(canvas, stats, report) {
   let chamber = 0,
     tone = 0,
     depth = 0;
-  const opts = { quality: 'auto', intensity: 1, bloom: 0.64 };
-  const governor = new Governor({
-    min: 300000,
-    max: 8000000,
-    value: 2500000,
-    stepUp: (v) => v + 500000,
-    stepDown: (v) => Math.floor(v * 0.73),
-    lowMs: 9.6,
-    highMs: 13.65,
-    every: 0.7,
-  });
-  let autoScale = 1,
-    slow = 0,
-    faster = 0;
+  const opts = { quality: 'auto', fps: 0, intensity: 1, bloom: 0.64 };
+  const governor = new Budget();
+  let fluidClock = new FluidClock();
   function resize() {
     const area = innerWidth * innerHeight;
     const target = { light: 950000, auto: 2240000, high: 3150000, ultra: 4200000 }[opts.quality];
@@ -262,7 +252,7 @@ export async function createEngine(canvas, stats, report) {
         devicePixelRatio,
         Math.sqrt(target / area),
         device.limits.maxTextureDimension2D / Math.max(innerHeight, innerWidth),
-      ) * (opts.quality === 'auto' ? autoScale : 1);
+      ) * (opts.quality === 'auto' ? governor.scale : 1);
     const w = Math.max(4, Math.floor(innerWidth * zoom)),
       h = Math.max(4, Math.floor(innerHeight * zoom));
     if (post && w === canvas.width && h === canvas.height) return;
@@ -323,18 +313,13 @@ export async function createEngine(canvas, stats, report) {
     if (idle) phase += dt;
     else flight.update(f, audio);
     for (let i = 0; i < 3; i++) look[i] += (aim[i] - look[i]) * (1 - Math.exp(-dt * 5.25));
-    if (opts.quality === 'auto') {
-      const ms = stats.gpuMs || dt * 1000 * 0.72;
-      governor.update(dt, ms);
-      slow = ms > 15.3 && governor.value < 610000 ? slow + dt : 0;
-      faster = ms < 9.2 && autoScale < 1 ? faster + dt : 0;
-      if (slow > 1.4 || faster > 3.8) {
-        autoScale = Math.min(1, Math.max(0.57, autoScale + (slow > 1.4 ? -0.1 : 0.07)));
-        slow = faster = 0;
-        resize();
-      }
+    const adaptive = opts.quality === 'auto' && !idle;
+    if (adaptive) {
+      const scale = governor.scale;
+      governor.update(dt, stats, opts.fps, upcomingImpact(audio, f.t));
+      if (governor.scale !== scale) resize();
     }
-    const amount = levels[opts.quality] || governor.value;
+    const amount = levels[opts.quality] || (idle ? 2500000 : governor.count);
     const dust = opts.quality === 'light' ? 21000 : 56000;
     const s = flight.pack(
       f,
@@ -395,10 +380,27 @@ export async function createEngine(canvas, stats, report) {
     timer?.mark(0);
     const advance = dt * (idle ? 0.4 : active);
     const event = { ...f, dt: advance, time: data[2], hit: data[4], kick: data[5], place, idle };
-    sim.step(enc, event);
+    // Only coalesce quiet, distant steps at high refresh. The audio clock,
+    // terrain and hit response continue sampling every presented frame.
+    const distant = glassWeight <= 0.001 || s.heroZ > 17;
+    const quiet =
+      adaptive &&
+      distant &&
+      dt < 0.015 &&
+      f.drop < 0.04 &&
+      data[4] < 0.19 &&
+      data[5] < 0.2 &&
+      f.fracture < 0.2 &&
+      governor.reserve < 0.28;
+    const simDt = fluidClock.step(advance, place.id, quiet);
+    if (simDt !== null) sim.step(enc, { ...event, dt: simDt });
     const layer = growth.step(enc, event, place, advance, sim);
     stage.pack(data, s, f, place, layer, regions, growth, dt, idle);
+    data[692] = canvas.height;
+    data[693] = opts.quality === 'ultra' ? 1 : 0;
     Object.assign(stats, {
+      cacheBytes: sim.cacheBytes + growth.cacheBytes,
+      simStepped: simDt !== null,
       t: f.t,
       hit: data[4],
       kick: data[5],
@@ -426,10 +428,9 @@ export async function createEngine(canvas, stats, report) {
       gateZ: s.heroZ,
       pressureAge: s.age,
     });
+    stats.surfaceArea = glassWeight > 0.001 ? mercury.render(enc, s.fluid) : 0;
+    if (!stats.surfaceArea) data[27] = 0;
     device.queue.writeBuffer(uniforms, 0, data);
-    timer?.mark(1);
-    mercury.render(enc, s.fluid);
-    timer?.mark(2);
     enc.clearBuffer(indirect);
     const cp = enc.beginComputePass();
     cp.setPipeline(field);
@@ -439,7 +440,6 @@ export async function createEngine(canvas, stats, report) {
     cp.setBindGroup(0, cullBG);
     cp.dispatchWorkgroups((4 * 128 * 384) / 128);
     cp.end();
-    timer?.mark(3);
     const cavern = pass(enc, rockView);
     if (chamber > 0.008) draw(cavern, geode, chamberBG);
     cavern.end();
@@ -455,10 +455,9 @@ export async function createEngine(canvas, stats, report) {
 
     light.setPipeline(stars);
     light.setBindGroup(0, glowBG);
-    light.drawIndirect(indirect, 0);
+    for (let i = 0; i < 4; i++) light.drawIndirect(indirect, i * 16);
     draw(light, motes, motesBG, 4, dust);
     light.end();
-    timer?.mark(4);
     const optical = pass(enc, post.hdrView);
     draw(optical, glass, bg);
     optical.end();
@@ -491,6 +490,7 @@ export async function createEngine(canvas, stats, report) {
     resize,
     aim,
     reset() {
+      fluidClock = new FluidClock();
       flight.reset();
       sim.reset();
       world.reset();

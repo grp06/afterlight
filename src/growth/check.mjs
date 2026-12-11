@@ -93,7 +93,9 @@ try {
       for (let i = 0; i < a.length; i++) c[i % 4] += Math.abs(a[i] - (b ? b[i] : 0));
       return c.map((v) => +((v * 4) / a.length / 255).toFixed(5));
     }
+    const base = garden.cacheBytes;
     play(1, 1);
+    const single = garden.cacheBytes;
     const seed = await read(1);
     play(1, 120);
     const grown = await read(1);
@@ -106,9 +108,14 @@ try {
     play(1, 30);
     const revisit = await read(1);
     for (let i = 3; i <= garden.capacity + 1; i++) play(i, 1);
+    const saturated = garden.cacheBytes;
     const eviction = garden.layer(1) >= 0 && garden.layer(2) === -1;
     garden.reset();
-    const cleared = garden.layer(1) === -1;
+    const cleared =
+      garden.layer(1) === -1 &&
+      garden.cacheBytes === base &&
+      single > base &&
+      saturated === base + garden.capacity * (single - base);
     play(1, 1);
     const reset = await read(1);
     garden.reset();

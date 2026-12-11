@@ -224,12 +224,14 @@ try {
       (await read(fluid.positions)).every((x, i) => x === expected[i]);
     fluid.reset();
     visit(1);
+    const initialBytes = fluid.cacheBytes;
     const first = await read(fluid.positions);
     visit(1);
     const continued = await read(fluid.positions);
     fluid.reset();
     const k = fluid.cacheCapacity;
     for (let i = 1; i <= k + 1; i++) visit(i);
+    const fullBytes = fluid.cacheBytes;
     visit(1, 0);
     const restored = await matches(first);
     visit(1);
@@ -241,7 +243,7 @@ try {
     const cacheHits = fluid.cacheHits;
     fluid.reset();
     visit(1, 0);
-    const empty = (await matches(start)) && fluid.cacheHits === 0;
+    const empty = (await matches(start)) && fluid.cacheHits === 0 && fluid.cacheBytes === 0;
     const error = (await gpu.popErrorScope())?.message;
     contacts.destroy();
     place.destroy();
@@ -252,7 +254,7 @@ try {
     return {
       error,
       modes,
-      cache: { capacity: k, cacheHits, restored, resumed, evicted, empty },
+      cache: { initialBytes, fullBytes, capacity: k, cacheHits, restored, resumed, evicted, empty },
       transition,
       voiceEffect: voiceEffect / fluid.count,
       gpu: adapter.info.architecture,
@@ -269,6 +271,8 @@ try {
   assert.equal(result.error, undefined);
   assert.equal(result.reset, true);
   assert.deepEqual(result.cache, {
+    initialBytes: 0,
+    fullBytes: 8 * result.count * 76,
     capacity: 8,
     cacheHits: 1,
     restored: true,

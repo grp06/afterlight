@@ -58,27 +58,29 @@ fn sampleScene(uv:vec2f)->vec3f {
   let flux=.18*exp(-abs(r-1.)*4.)+edge*.74+exp(-abs(r-1.)*113.)*4.8;
   light+=mix(hue,rim,.52)*flux*arc*dim*(.66+1.94*hit+.34*u.section.x);
   light+=hue*(.24*wave+.038*k)*exp(-radius*3.);
-  let sampleN=textureSampleLevel(surface,smp,in.uv,0.);
-  let len=length(sampleN.xyz);
-  if(len>.01 && tide>.001 && sampleN.w<front+.024){
-    let n=sampleN.xyz/len;
-    let view=normalize(vec3f(-q*2.,u.eye.y));
-    let d=reflect(-view,n);
-    let facing=sat(dot(n,view));
-    let fres=pow(1.-facing,3.);
-    let current=textureSampleLevel(scene,smp,in.uv+.14*d.xy,0.).rgb;
-    let through=sampleScene(in.uv-.038*n.xy);
-    let filmP=toFluid(vec3f(q*2./u.eye.y,1.)*sampleN.w);
-    let flowTint=corona(u.state.x,.5+.5*sin(filmP.x*5.+2.6*filmP.y+u.place.x*TAU));
-    let reflection=env(d,h)*(.56+.29*hit)+current*.25;
-    let line=pow(sat(dot(n,normalize(vec3f(.14,.63,.4)))),64.);
-    let sparkle=pow(sat(dot(d,normalize(vec3f(.6,.2,.75)))),36.);
-    let film=flowTint*(.032+.44*fres+.053*u.rhythm.z+.055*shock(sampleN.w));
-    var liquid=mix(through*vec3f(.61,.69,.78),reflection,.55+.4*fres)+film;
-    liquid+=hue*(.42+hit*.65)*pow(1.-facing,6.)+(line*1.2+sparkle*2.)*vec3f(1.,.79,.46);
-    let cover=mix(1.,smoothstep(.55,1.58,r),dim)*smoothstep(.23,.82,len)*tide;
-    light=mix(light,liquid,cover*.986);
-    light+=sampleScene(in.uv)*.038*tide;
+  if(tide>.001){
+    let sampleN=textureSampleLevel(surface,smp,in.uv,0.);
+    let len=length(sampleN.xyz);
+    if(len>.01 && sampleN.w<front+.024){
+      let n=sampleN.xyz/len;
+      let view=normalize(vec3f(-q*2.,u.eye.y));
+      let d=reflect(-view,n);
+      let facing=sat(dot(n,view));
+      let fres=pow(1.-facing,3.);
+      let current=textureSampleLevel(scene,smp,in.uv+.14*d.xy,0.).rgb;
+      let through=sampleScene(in.uv-.038*n.xy);
+      let filmP=toFluid(vec3f(q*2./u.eye.y,1.)*sampleN.w);
+      let flowTint=corona(u.state.x,.5+.5*sin(filmP.x*5.+2.6*filmP.y+u.place.x*TAU));
+      let reflection=env(d,h)*(.56+.29*hit)+current*.25;
+      let line=pow(sat(dot(n,normalize(vec3f(.14,.63,.4)))),64.);
+      let sparkle=pow(sat(dot(d,normalize(vec3f(.6,.2,.75)))),36.);
+      let film=flowTint*(.032+.44*fres+.053*u.rhythm.z+.055*shock(sampleN.w));
+      var liquid=mix(through*vec3f(.61,.69,.78),reflection,.55+.4*fres)+film;
+      liquid+=hue*(.42+hit*.65)*pow(1.-facing,6.)+(line*1.2+sparkle*2.)*vec3f(1.,.79,.46);
+      let cover=mix(1.,smoothstep(.55,1.58,r),dim)*smoothstep(.23,.82,len)*tide;
+      light=mix(light,liquid,cover*.986);
+      light+=sampleScene(in.uv)*.038*tide;
+    }
   }
   let born=mix(.014,1.,smoothstep(0.,.9,u.state.z));
   return vec4f(light*born,1.);

@@ -69,6 +69,8 @@ fn aces(x: vec3f) -> vec3f {
   return vec4f(c, 1.0);
 }`;
 
+const pipelines = new WeakMap();
+
 export class Post {
   constructor(device, format, W, H) {
     this.device = device;
@@ -86,22 +88,31 @@ export class Post {
       addressModeU: 'clamp-to-edge',
       addressModeV: 'clamp-to-edge',
     });
-    const mk = (code, fmt, blend) => {
-      const module = device.createShaderModule({ code });
-      return device.createRenderPipeline({
-        layout: 'auto',
-        vertex: { module, entryPoint: 'vs' },
-        fragment: { module, entryPoint: 'fs', targets: [{ format: fmt, blend }] },
-        primitive: { topology: 'triangle-list' },
-      });
-    };
-    const add = {
-      color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-      alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-    };
-    this.pDown = mk(DOWN, 'rgba16float');
-    this.pUp = mk(UP, 'rgba16float', add);
-    this.pComp = mk(COMP, format);
+    // Auto resolution changes only the targets. Reuse the compiled programs.
+    let programs = pipelines.get(device);
+    if (programs?.format !== format) {
+      const mk = (code, fmt, blend) => {
+        const module = device.createShaderModule({ code });
+        return device.createRenderPipeline({
+          layout: 'auto',
+          vertex: { module, entryPoint: 'vs' },
+          fragment: { module, entryPoint: 'fs', targets: [{ format: fmt, blend }] },
+          primitive: { topology: 'triangle-list' },
+        });
+      };
+      const add = {
+        color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+        alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+      };
+      const pDown = mk(DOWN, 'rgba16float');
+      const pUp = mk(UP, 'rgba16float', add);
+      const pComp = mk(COMP, format);
+      programs = { format, pDown, pUp, pComp };
+      pipelines.set(device, programs);
+    }
+    this.pDown = programs.pDown;
+    this.pUp = programs.pUp;
+    this.pComp = programs.pComp;
     // cadena de mips de bloom
     this.levels = [];
     let w = W,
@@ -190,7 +201,8 @@ export class Post {
   ) {
     const n = this.levels.length;
     if (bloom > 0) {
-      for (let i = 0; i < n; i++) this.pass(enc, this.levels[i].view, this.pDown, this.downBG[i], false);
+      for (let i = 0; i < n; i++)
+        this.pass(enc, this.levels[i].view, this.pDown, this.downBG[i], false);
       for (let i = n - 1; i > 0; i--)
         this.pass(enc, this.levels[i - 1].view, this.pUp, this.upBG[i], true);
     }

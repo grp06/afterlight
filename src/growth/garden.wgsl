@@ -26,7 +26,7 @@ fn noise(i: u32) -> f32 {
   return f32((x >> 22u) ^ x) * (1.0 / 4294967296.0);
 }
 fn at(p: vec2u) -> u32 { return (p.y & 255u) * 256u + (p.x & 255u); }
-fn base() -> u32 { return s.page.x * 65536u; }
+
 fn packCell(q: vec4f) -> vec2u { return vec2u(pack2x16unorm(q.xy), pack2x16unorm(q.zw)); }
 fn readCell(q: vec2u) -> vec4f { return vec4f(unpack2x16unorm(q.x), unpack2x16unorm(q.y)); }
 fn direction(a: f32) -> vec2f { return vec2f(cos(a),sin(a)); }
@@ -71,7 +71,7 @@ fn plate(@builtin(global_invocation_id) g: vec3u) {
     let ripples = cos(uv.x*TAU*6.+seed*27.) + sin(uv.y*TAU*4.);
     let starter = max(pip, max(memory.w,smoothstep(-.5,.8,ripples))*strength);
     let trail = (.65+.29*memory.w) * strength * (.45 + .55*grain);
-    bank[base()+i] = packCell(vec4f(1.-.51*starter,.38*starter,trail,0.));
+    bank[i] = packCell(vec4f(1.-.51*starter,.38*starter,trail,0.));
     atomicStore(&bins[i],0u);
   }
 }
@@ -81,16 +81,16 @@ fn plant(@builtin(global_invocation_id) g: vec3u) {
   let h = g.x + u32(s.rock.x*1048576.);
   let uv = vec2f(noise(h*79u),noise(h*137u+13u));
   let phase = TAU*s.rock.x + 1.3*sin(uv.x*TAU*3.) - 1.1*cos(uv.y*TAU*2.);
-  colony[s.page.x*FLOCK+g.x] = vec4f(uv*256.,phase + noise(h)*2.7,noise(h+237u));
+  colony[g.x] = vec4f(uv*256.,phase + noise(h)*2.7,noise(h+237u));
 }
 fn feel(p:vec2f,a:f32,d:f32) -> f32 {
   let i = at(vec2u(p + direction(a)*d + 256.));
-  let c = readCell(bank[base()+i]);
+  let c = readCell(bank[i]);
   return c.z + (.12+.18*s.voice.w)*c.y + .15*c.w + (.09+.14*s.line.z)*resonance[i];
 }
 @compute @workgroup_size(128)
 fn forage(@builtin(global_invocation_id) g: vec3u) {
-  let id = s.page.x*FLOCK+g.x;
+  let id = g.x;
   let insect = colony[id];
   var a = insect.z;
   let p = insect.xy;
@@ -141,7 +141,7 @@ fn evolve(g: vec2u, tid: vec2u, second: bool) {
   for (var j = tid.y*16u+tid.x; j<324u; j+=256u) {
     let i = at(origin + vec2u(j%18u,j/18u) + 255u);
     if (second) { tile[j] = readCell(temp[i]); }
-    else { tile[j] = readCell(bank[base()+i]); }
+    else { tile[j] = readCell(bank[i]); }
   }
   workgroupBarrier();
   let i = at(g);
@@ -161,7 +161,7 @@ fn evolve(g: vec2u, tid: vec2u, second: bool) {
   let germ = smoothstep(.42,.85,v.z)*smoothstep(.35,.85,node+c.w);
   v.y += .025*germ*(.4+.6*s.line.w);
   v.x -= .012*germ;
-  bank[base()+i] = packCell(v);
+  bank[i] = packCell(v);
   let bloom = smoothstep(.038,.38,v.y);
   textureStore(relief,vec2i(g),i32(s.page.x),vec4f(smoothstep(.055,.78,v.z),bloom,node,v.w));
 }

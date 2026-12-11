@@ -1,3 +1,5 @@
+import { Cadence } from './performance.js';
+import { demoSource } from './audio/demo.js';
 import { AudioEngine } from './audio/index.js';
 import { createEngine } from './engine.js';
 import { waiting } from './flight.js';
@@ -22,6 +24,7 @@ function fail(message) {
   document.querySelector('.sun').hidden = true;
   audio.stop();
 }
+const cadence = new Cadence();
 let prior = 0,
   ended = 0,
   first = true;
@@ -31,6 +34,10 @@ function render(now) {
   const idle = audio.mode === 'idle';
   const frame = audio.sample(performance.now()) || waiting;
   const running = idle || audio.playing;
+  if (running && !cadence.due(now, idle ? 30 : engine.opts.fps, first)) {
+    requestAnimationFrame(render);
+    return;
+  }
   if (!running && !first && Math.abs(frame.t - ended) < 0.00001) {
     prior = now;
     requestAnimationFrame(render);
@@ -83,6 +90,7 @@ const clock = (t) =>
   Math.floor(Math.max(0, t) / 60) + ':' + String(Math.floor(Math.max(0, t) % 60)).padStart(2, '0');
 const labels = {
   quality: 'auto',
+  fps: '0',
   bloom: '64',
   intensity: '100',
   buffer: 'yes',
@@ -150,6 +158,7 @@ function tick(f, now) {
       stats.width + ' × ' + stats.height + '   ' + (stats.particles / 1e6).toFixed(2) + 'M budget',
       stats.drawn != null ? (stats.drawn / 1e6).toFixed(2) + 'M submitted' : '',
       (stats.fluid / 1000).toFixed(0) + 'k fluid particles',
+      (stats.cacheBytes / 1048576).toFixed(1) + ' MiB world cache',
       stats.place ? stats.landmark + '  ' + stats.place + '  /  Visit ' + stats.visits : '',
       stats.place
         ? Math.round(100 * stats.growth) +
@@ -177,10 +186,7 @@ function tick(f, now) {
   }
 }
 function demo() {
-  if (!fileBlob)
-    fileBlob = new Blob([Uint8Array.from(atob(by('song').textContent), (c) => c.charCodeAt(0))], {
-      type: 'audio/mpeg',
-    });
+  fileBlob ??= demoSource(by('song'));
   return load('file', fileBlob, 'Perihelion');
 }
 async function load(kind, file, name) {
@@ -269,6 +275,7 @@ function apply(save = true) {
   }
   audio.offset = Number(prefs.offset);
   const opts = engine.opts;
+  opts.fps = Number(prefs.fps);
   opts.intensity = prefs.intensity / 100;
   opts.bloom = prefs.bloom / 100;
   if (opts.quality !== prefs.quality) {

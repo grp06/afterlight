@@ -8,7 +8,7 @@ const light = [
 ];
 const sat = (x) => Math.min(1, Math.max(0, x));
 export const names = ['Sunken dunes', 'The nave', 'Bloom reef', 'Tidal rift'];
-export const words = 692;
+export const words = 696;
 export class Stage {
   constructor() {
     this.reset();

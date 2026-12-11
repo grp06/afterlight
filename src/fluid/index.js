@@ -26,6 +26,7 @@ function seed(count, scale, center) {
     particles[off] = center + x;
     particles[off + 1] = center + y;
     particles[off + 2] = center + z;
+    particles[off + 3] = 0.88;
     particles[off + 4] = 0.4 + (0.46 * z) / scale;
     particles[off + 5] = 0.3 * Math.cos((4 * x + z) / scale);
     particles[off + 6] = (-0.37 * x) / scale;
@@ -37,7 +38,7 @@ function seed(count, scale, center) {
   return { particles, points };
 }
 
-export async function createFluid(device, count = 40000) {
+export async function createFluid(device, count = 40000, limit = 8) {
   if (!Number.isInteger(count) || count < 1 || count > 250000)
     throw new RangeError('Splash expects 1 to 250000 particles.');
   const side = Math.max(24, 4 * Math.round(14 * Math.cbrt(count / 40000)));
@@ -52,13 +53,32 @@ export async function createFluid(device, count = 40000) {
   const particles = buffer('affine particles', 80 * count, STORAGE | COPY_SRC);
   const cells = buffer('mass and momentum', 16 * side ** 3, STORAGE | COPY_SRC);
   const positions = buffer('surface', 16 * count, STORAGE | VERTEX | COPY_SRC);
-  // Cache eight off-camera places at the production particle budget.
-  // Each slot includes the affine velocities and the exact surface splats.
-  const bytes = particles.size + positions.size;
-  const cacheCapacity = Math.min(8, Math.floor((32 * 1024 * 1024) / bytes));
-  const archive = buffer('dormant places', bytes * cacheCapacity, COPY_SRC);
+  const bytes = count * 76;
+  const cacheCapacity = Math.max(1, Math.min(limit, Math.floor((32 * 1024 * 1024) / bytes)));
+  const layouts = device.createBindGroupLayout({
+    entries: [1, 3, 4].map((binding) => ({
+      binding,
+      visibility: GPUShaderStage.COMPUTE,
+      buffer: { type: 'storage' },
+    })),
+  });
+  const exchangeLayout = device.createPipelineLayout({ bindGroupLayouts: [layouts] });
+  function allocate() {
+    const data = buffer('dormant place', bytes, STORAGE);
+    const bindings = device.createBindGroup({
+      layout: layouts,
+      entries: [particles, positions, data].map((buffer, i) => ({
+        binding: [1, 3, 4][i],
+        resource: { buffer },
+      })),
+    });
+    return { data, bindings };
+  }
   const sleeping = new Map();
-  const unused = [];
+  function release() {
+    for (const { slot } of sleeping.values()) slot.data.destroy();
+    sleeping.clear();
+  }
   let activePlace = 0,
     cacheHits = 0;
   const uniforms = buffer('score', 96, UNIFORM);
@@ -81,17 +101,25 @@ export async function createFluid(device, count = 40000) {
     })),
   });
   function destroy() {
-    for (const b of [uniforms, particles, cells, positions, archive]) b.destroy();
+    release();
+    for (const b of [uniforms, particles, cells, positions]) b.destroy();
   }
-  const stages = await Promise.all(
-    ['p2g', 'pressure', 'advect', 'g2p'].map((entryPoint) =>
+  const [save, swap, ...stages] = await Promise.all([
+    ...[false, true].map((restore) =>
+      device.createComputePipelineAsync({
+        label: restore ? 'Restore Splash' : 'Store Splash',
+        layout: exchangeLayout,
+        compute: { module, entryPoint: 'exchange', constants: { RESTORE: restore ? 1 : 0 } },
+      }),
+    ),
+    ...['p2g', 'pressure', 'advect', 'g2p'].map((entryPoint) =>
       device.createComputePipelineAsync({
         label: 'Splash ' + entryPoint,
         layout: pipelineLayout,
         compute: { module, entryPoint, constants: { SIDE: side } },
       }),
     ),
-  ).catch((error) => {
+  ]).catch((error) => {
     destroy();
     throw error;
   });
@@ -103,9 +131,7 @@ export async function createFluid(device, count = 40000) {
     advanced = false;
   function reset() {
     activePlace = cacheHits = 0;
-    sleeping.clear();
-    unused.length = 0;
-    for (let i = 0; i < cacheCapacity; i++) unused.push(i * bytes);
+    release();
     pitchPhase = 0;
     pitchX = 1;
     pitchY = 0;
@@ -119,10 +145,6 @@ export async function createFluid(device, count = 40000) {
     }
   }
   reset();
-  // A full cache can still restore its oldest entry. Exchange that slot
-  // with the current state using the grid as temporary space. The next
-  // scatter starts from a clear grid, so no additional allocation or CPU
-  // synchronization is needed, even for a 250,000-particle solve.
   function visit(encoder, id) {
     const previous = activePlace;
     if (id === previous) return false;
@@ -134,29 +156,21 @@ export async function createFluid(device, count = 40000) {
       slot = incoming.slot;
       sleeping.delete(id);
       cacheHits++;
-    } else if (unused.length) {
-      slot = unused.pop();
+    } else if (sleeping.size < cacheCapacity) {
+      slot = allocate();
     } else {
       const oldest = sleeping.keys().next().value;
       slot = sleeping.get(oldest).slot;
       sleeping.delete(oldest);
     }
     if (previous) sleeping.set(previous, { slot, pitchPhase, pitchX, pitchY });
-    else unused.push(slot);
+
     if (incoming) ({ pitchPhase, pitchX, pitchY } = incoming);
-    for (const live of [particles, positions]) {
-      if (!incoming) {
-        encoder.copyBufferToBuffer(live, 0, archive, slot, live.size);
-      } else {
-        for (let i = 0; i < live.size; i += cells.size) {
-          const n = Math.min(cells.size, live.size - i);
-          if (previous) encoder.copyBufferToBuffer(live, i, cells, 0, n);
-          encoder.copyBufferToBuffer(archive, slot + i, live, i, n);
-          if (previous) encoder.copyBufferToBuffer(cells, 0, archive, slot + i, n);
-        }
-      }
-      slot += live.size;
-    }
+    const pass = encoder.beginComputePass({ label: 'Visit Splash cache' });
+    pass.setPipeline(incoming ? swap : save);
+    pass.setBindGroup(0, slot.bindings);
+    pass.dispatchWorkgroups(Math.ceil(count / 128));
+    pass.end();
     return !!incoming;
   }
   function step(encoder, frame) {
@@ -225,6 +239,9 @@ export async function createFluid(device, count = 40000) {
   return {
     count,
     cacheCapacity,
+    get cacheBytes() {
+      return sleeping.size * bytes;
+    },
     get cacheHits() {
       return cacheHits;
     },

@@ -93,11 +93,23 @@ export class AudioEngine {
       );
       // Unlock on the initial gesture, before any file reads or decoding.
       const ready = ctx.resume();
-      const [bytes] = await Promise.all([blob.arrayBuffer(), ready]);
+      const reference = blob.score?.(signal).catch(() => null);
+      const [bytes] = await Promise.all([
+        blob.score ? blob.bytes(signal) : blob.arrayBuffer(),
+        ready,
+      ]);
       signal.throwIfAborted();
       const buffer = await ctx.decodeAudioData(bytes);
       signal.throwIfAborted();
-      const score = await analyzeBuffer(buffer, signal);
+      // A stalled optional download must not block the local worker.
+      const cached =
+        reference &&
+        (await Promise.race([reference, new Promise((resolve) => setTimeout(resolve, 180, null))]));
+      signal.throwIfAborted();
+      const score =
+        cached && Math.abs(cached.duration - buffer.duration) < 0.005
+          ? cached
+          : await analyzeBuffer(buffer, signal);
       await prepareFlight(score, signal);
       prepareWorld(score);
       signal.throwIfAborted();
