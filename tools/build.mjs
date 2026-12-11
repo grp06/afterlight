@@ -1,6 +1,6 @@
 import { scoreKey } from './score-key.mjs';
 import { build } from 'esbuild';
-import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
+import { copyFile, readFile, writeFile, mkdir, rename } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -29,6 +29,7 @@ export async function bundle(web = false) {
   ]);
   let template = source;
   if (web) {
+    await copyFile('public/afterlight-flight.jpg', out + '/afterlight-flight.jpg');
     const id = await scoreKey();
     const mp3 = 'perihelion-' + id + '.mp3';
     await writeFile(out + '/' + mp3, song);
