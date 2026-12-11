@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#070813" />
+    <title>Afterlight Worlds · Music visualizer</title>
+    <meta
+      name="description"
+      content="Fly through a 3D world shaped by your music. Play the demo, open a track or share audio from a Chrome tab."
+    />
+    <meta property="og:image" content="/cover.jpg" />
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #070813 url(/cover.jpg) center / cover fixed;
+        color: #fffaf1;
+        font: 16px system-ui;
+        color-scheme: dark;
+      }
+      main {
+        min-height: 100svh;
+        display: grid;
+        align-content: center;
+        justify-items: start;
+        padding: clamp(24px, 8vw, 150px);
+        background: linear-gradient(90deg, #060610f5, #08081ac9 33%, #09091625 80%);
+      }
+      h1 {
+        font:
+          normal clamp(56px, 7.2vw, 116px)/1 Georgia,
+          serif;
+        letter-spacing: -0.055em;
+        margin: 24px 0 16px;
+      }
+      p {
+        line-height: 1.55;
+        color: #e1dfee;
+        margin: 0;
+        max-width: 33ch;
+        font-size: clamp(17px, 1.5vw, 21px);
+        text-wrap: pretty;
+      }
+      small {
+        font: 12px monospace;
+        letter-spacing: 0.21em;
+        text-transform: uppercase;
+        color: #dfd5ff;
+      }
+      form {
+        margin-top: 36px;
+        width: min(370px, 100%);
+        min-width: 0;
+      }
+      label {
+        font-size: 14px;
+      }
+      section {
+        display: flex;
+        gap: 6px;
+        padding: 6px;
+        border: 1px solid #ffffff50;
+        background: #070812cc;
+        border-radius: 32px;
+        margin-top: 9px;
+      }
+      section:focus-within {
+        border-color: #d7ccff;
+      }
+      input,
+      button {
+        font: inherit;
+        border: 0;
+        padding: 12px 18px;
+        border-radius: 26px;
+      }
+      input {
+        width: 100%;
+        min-width: 0;
+        background: transparent;
+        color: white;
+        outline: none;
+      }
+      button {
+        background: #fff8eb;
+        color: #141220;
+        cursor: pointer;
+        font-weight: 550;
+        min-width: 96px;
+      }
+      button:hover {
+        background: #e4dbff;
+      }
+      output {
+        display: block;
+        margin: 10px 0;
+        min-height: 2.7em;
+        font-size: 14px;
+        color: #ffcfbf;
+      }
+      @media (max-width: 650px) {
+        main {
+          background: linear-gradient(0deg, #070812fa, #070812bd 54%, #07081222);
+          align-content: end;
+          padding-bottom: 6vh;
+          grid-template-columns: 100%;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <small>3D music visualizer</small>
+      <h1>Afterlight</h1>
+      <p>Fly through a world your music builds. Try the demo or bring your own track.</p>
+      <form>
+        <label for="password">Password</label>
+        <section>
+          <input
+            id="password"
+            type="password"
+            required
+            autocomplete="current-password"
+            aria-describedby="status"
+          /><button>Enter</button>
+        </section>
+        <output id="status" aria-live="polite"></output>
+      </form>
+    </main>
+    <script>
+      const input = document.querySelector('input'),
+        button = document.querySelector('button'),
+        feedback = document.querySelector('output');
+      let data;
+      document.querySelector('form').onsubmit = async (e) => {
+        e.preventDefault();
+        if (button.disabled) return;
+        button.disabled = true;
+        feedback.textContent = 'Opening Afterlight…';
+        try {
+          if (!data) {
+            const response = await fetch('/flight.bin', { cache: 'no-store' });
+            if (!response.ok) throw Error();
+            data = new Uint8Array(await response.arrayBuffer());
+          }
+          const material = await crypto.subtle.importKey(
+            'raw',
+            new TextEncoder().encode(input.value),
+            'PBKDF2',
+            false,
+            ['deriveKey'],
+          );
+          const key = await crypto.subtle.deriveKey(
+            {
+              name: 'PBKDF2',
+              salt: data.slice(0, 16),
+              iterations: 600000,
+              hash: 'SHA-256',
+            },
+            material,
+            { name: 'AES-GCM', length: 256 },
+            false,
+            ['decrypt'],
+          );
+          const html = await crypto.subtle.decrypt(
+            { name: 'AES-GCM', iv: data.slice(16, 28) },
+            key,
+            data.subarray(28),
+          );
+          input.value = '';
+          data = null;
+          document.open();
+          document.write(new TextDecoder().decode(html));
+          document.close();
+        } catch (err) {
+          feedback.textContent =
+            err.name === 'OperationError'
+              ? 'Incorrect password. Try again.'
+              : 'Couldn’t load the visualizer. Check your connection and retry.';
+          button.disabled = false;
+          input.select();
+        }
+      };
+    </script>
+  </body>
+</html>

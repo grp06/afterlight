@@ -81,7 +81,13 @@ const pct = (el) =>
   el.style.setProperty('--pos', (100 * (+el.value - +el.min)) / (+el.max - +el.min) + '%');
 const clock = (t) =>
   Math.floor(Math.max(0, t) / 60) + ':' + String(Math.floor(Math.max(0, t) % 60)).padStart(2, '0');
-const labels = { quality: 'auto', bloom: '64', intensity: '100', buffer: 'yes', offset: '0' };
+const labels = {
+  quality: 'auto',
+  bloom: '64',
+  intensity: '100',
+  buffer: 'yes',
+  offset: '0',
+};
 const params = new URLSearchParams(location.search);
 function message(text = '', ms = 4500) {
   clearTimeout(noticeTimer);
@@ -92,11 +98,12 @@ function message(text = '', ms = 4500) {
 function wake() {
   clearTimeout(hideTimer);
   if (!pinned) document.body.classList.remove('quiet');
-  if (audio.playing && by('settings').hidden && !drag)
+  if (audio.playing && !by('guide').open && by('settings').hidden && !drag)
     hideTimer = setTimeout(() => document.body.classList.add('quiet'), hover ? 4700 : 2600);
 }
 function panel(visible) {
   by('settings').hidden = !visible;
+  document.body.classList.toggle('adjusting', visible);
   by('prefs').setAttribute('aria-expanded', String(visible));
   wake();
 }
@@ -104,6 +111,7 @@ function ui() {
   const live = audio.mode === 'tab',
     idle = audio.mode === 'idle';
   by('sources').hidden = !idle;
+  by('welcome').hidden = !idle || busy;
   by('player').hidden = idle;
   by('play').hidden = live;
   by('live').hidden = !live;
@@ -194,6 +202,12 @@ async function load(kind, file, name) {
     else await audio.file(file);
     if (ticket !== id) return;
     message();
+    try {
+      if (!localStorage.getItem('afterlight.toured')) {
+        message('Drag to steer. Tap ? for controls and tab sharing.', 4400);
+        localStorage.setItem('afterlight.toured', 'yes');
+      }
+    } catch {}
     engine.reset();
     first = true;
   } catch (e) {
@@ -296,6 +310,18 @@ function bind() {
     by('diagnostics').hidden = !by('instruments').checked;
     first = true;
   };
+  if (!navigator.mediaDevices?.getDisplayMedia || !window.AudioWorkletNode) {
+    by('share').hidden = true;
+    by('hint').textContent =
+      'Play the 90-second demo or open an audio file. Tab sharing works in desktop Chrome.';
+  }
+  by('learn').onclick = () => {
+    panel(false);
+    clearTimeout(hideTimer);
+    by('guide').showModal();
+  };
+  by('close-guide').onclick = () => by('guide').close();
+  by('guide').onclose = wake;
   by('demo').onclick = demo;
   by('share').onclick = () => load('tab');
   by('open').onclick = () => by('file').click();
@@ -325,7 +351,7 @@ function bind() {
     first = true;
   });
   document.addEventListener('keydown', (e) => {
-    if (e.ctrlKey || e.altKey || e.metaKey) return;
+    if (by('guide').open || e.ctrlKey || e.altKey || e.metaKey) return;
     if (e.key === 'Escape') {
       if (!by('settings').hidden) panel(false);
       else if (pinned) {

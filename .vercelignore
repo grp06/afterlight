@@ -1,0 +1,6 @@
+.env*
+evidence/
+dist/
+protected/
+tests/
+*.log

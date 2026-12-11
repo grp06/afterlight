@@ -1,4 +1,4 @@
-# Afterlight
+# Afterlight Worlds
 
 Afterlight builds a persistent 3D landscape from the sound of another Chrome tab, a local file, or the included 90-second track *Perihelion*. Audio processing, synthesis, physics and rendering run locally. The page has no external asset requests.
 
@@ -85,3 +85,11 @@ The offline film export uses the same renderer at fixed time intervals. It requi
 ## Lineage
 
 This branch starts at [UMBRAL VX](https://github.com/HermannPR/umbral-vx/tree/9be97e24de33b104b82202084ba7968bf5c5fa8d). It retains the WebGPU bootstrap, shader utilities, quality governor and HDR post-processing. The gallery and preset packs have been removed. The solver and surface paths adapt [Splash](https://github.com/matsuoka-601/Splash/tree/3df5d621e6f153d7269037cbd8606bd83796f3fd). The tab clock and analyzer build on Infinite Loom. See LICENSE and THIRD-PARTY-NOTICES.md.
+
+## Password-protected deployment
+
+Vercel runs `node tools/publish.mjs` and serves only the `protected` directory. Set `AFTERLIGHT_PASSWORD` as a sensitive environment variable before deploying. The build fails if it is missing. The cover image is a frame from Perihelion. The browser downloads the encrypted visualizer on submit and decrypts it locally with PBKDF2 and AES-GCM. Reloading requires the password again.
+
+This is a lightweight shared password. The encrypted file is public and allows offline guessing. Use server-side access controls for confidential material. Local development and the standalone HTML build run without this gate.
+
+To test a deployment, set `URL` to its origin and supply the same password through the environment. Run `node tests/entry.cjs` with Playwright installed.

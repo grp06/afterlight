@@ -505,3 +505,104 @@ body.quiet #universe {
     transition: none !important;
   }
 }
+footer.hud {
+  flex-direction: column;
+  background: linear-gradient(transparent, #050610b0 45%, #04050ad9);
+}
+#welcome {
+  max-width: min(92vw, 510px);
+  text-align: center;
+  margin: 0 0 22px;
+  text-shadow: 0 2px 8px #000;
+}
+#welcome h1 {
+  font:
+    normal clamp(28px, 4vw, 48px)/1.1 Georgia,
+    serif;
+  letter-spacing: -0.04em;
+  margin: 0 0 12px;
+}
+#welcome p {
+  font-size: 16px;
+  line-height: 1.45;
+  max-width: 40ch;
+  margin: auto;
+  text-wrap: balance;
+}
+#welcome span {
+  display: block;
+  color: #d2d3da;
+  margin-top: 9px;
+  font-size: 13px;
+}
+#learn {
+  font-size: 18px;
+}
+#guide {
+  width: min(430px, 92vw);
+  max-height: 85dvh;
+  color: var(--fg);
+  border: 1px solid var(--line);
+  background: #0b0d17f7;
+  padding: 20px 26px;
+  border-radius: 24px;
+  line-height: 1.55;
+  font-size: 15px;
+}
+#guide::backdrop {
+  background: #02030a99;
+  backdrop-filter: blur(8px);
+}
+#guide h2 {
+  font:
+    normal 28px Georgia,
+    serif;
+}
+#guide h3 {
+  font-size: 16px;
+  margin: 20px 0 4px;
+}
+#guide p,
+#guide ol {
+  margin: 6px 0 14px;
+  color: #d7d9e4;
+}
+#guide ol {
+  padding-left: 20px;
+}
+#guide li {
+  margin: 7px 0;
+}
+#guide b {
+  color: var(--fg);
+}
+body:has(#message:not([hidden])) #welcome,
+.adjusting #welcome {
+  visibility: hidden;
+}
+@media (max-height: 520px) {
+  #welcome h1,
+  #welcome span {
+    display: none;
+  }
+  #welcome {
+    margin-bottom: 10px;
+  }
+  #welcome p {
+    font-size: 14px;
+  }
+}
+@media (max-height: 380px) {
+  #welcome {
+    display: none;
+  }
+}
+@media (max-width: 365px) {
+  #sources button,
+  #sources .bright {
+    padding-inline: 7px;
+  }
+  .brand {
+    letter-spacing: 0.14em;
+  }
+}
