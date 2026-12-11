@@ -1,9 +1,7 @@
 const { chromium } = require(process.env.PW || 'playwright-core');
 const assert = require('node:assert/strict');
 (async () => {
-  const url = process.env.URL || 'http://127.0.0.1:43951/';
-  const password = process.env.AFTERLIGHT_PASSWORD;
-  assert(password);
+  const url = process.env.URL || 'http://127.0.0.1:43129/';
   const browser = await chromium.launch({ channel: 'chromium', args: ['--mute-audio'] });
   try {
     const p = await browser.newPage({ viewport: { width: 1280, height: 800 } });
@@ -17,13 +15,7 @@ const assert = require('node:assert/strict');
         if (process.env.SHOTS)
           await p.screenshot({ path: process.env.SHOTS + '/' + name + width + '.jpg' });
       };
-      await snap('gate');
-      await p.fill('#password', password + '-incorrect');
-      await p.click('button');
-      await p.waitForSelector('output:text("Incorrect password")');
-      assert.equal(await p.locator('canvas').count(), 0);
-      await p.fill('#password', password);
-      await p.press('#password', 'Enter');
+      assert.equal(await p.locator('input[type="password"]').count(), 0);
       await p.waitForFunction(() => window.afterlight?.stats.frames > 3);
       await snap('intro');
       const bounds = await p.locator('#sources').boundingBox();
@@ -38,7 +30,7 @@ const assert = require('node:assert/strict');
       assert(await p.isHidden('#welcome'));
       await p.click('#stop');
       await p.waitForSelector('#welcome');
-      console.log('Passed', width, 'px, password, GPU, help, playback and stop');
+      console.log('Passed', width, 'px, public entry, GPU, help, playback and stop');
     }
     assert.deepEqual(errors, []);
   } finally {
